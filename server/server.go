@@ -1,0 +1,301 @@
+// Package server is a lightweight Minecraft: Java Edition server (26.1.2, protocol 775)
+// with no gameplay of its own. Games are added as Modules.
+package server
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Config holds the server settings.
+type Config struct {
+	Addr           string        // game listener, e.g. "0.0.0.0:25565"
+	MOTD           string        // server list description
+	MaxPlayers     int           // players allowed online at once
+	MaxConnections int           // open connections, including status pings and logins in progress
+	LoginThrottle  time.Duration // minimum time between logins from one IP (0 = no limit)
+	OnlineMode     bool          // verify accounts with Mojang
+	SessionServer  string        // Mojang session server (for tests)
+	VelocitySecret string        // when set, accept only players forwarded by Velocity (modern forwarding)
+	ViewDistance   int           // in chunks
+	Whitelist      []string      // names or UUIDs
+	WhitelistOn    bool          // whether the whitelist is enforced at start
+	Ops            []string      // operators, as names or UUIDs
+	RCONAddr       string        // RCON listener, e.g. "0.0.0.0:25575"
+	RCONPassword   string        // RCON is disabled when empty
+}
+
+func (c *Config) setDefaults() {
+	if c.Addr == "" {
+		c.Addr = "0.0.0.0:25565"
+	}
+	if c.MOTD == "" {
+		c.MOTD = "A Minecraft Server"
+	}
+	if c.MaxPlayers <= 0 {
+		c.MaxPlayers = 20
+	}
+	if c.MaxConnections <= 0 {
+		c.MaxConnections = c.MaxPlayers + 50
+	}
+	if c.SessionServer == "" {
+		c.SessionServer = defaultSessionServer
+	}
+	if c.ViewDistance <= 0 {
+		c.ViewDistance = 8
+	}
+	c.ViewDistance = min(c.ViewDistance, 32)
+	if c.RCONAddr == "" {
+		c.RCONAddr = "0.0.0.0:25575"
+	}
+}
+
+// Server is a running server. Create it with New.
+type Server struct {
+	cfg     Config
+	log     *Logger
+	modules []Module
+	world   *World
+	cmds    *commandMap
+	access  *access
+
+	auth    *authenticator
+	fwd     *forwarder
+	thr     *throttle
+	authSem chan struct{}
+	conns   atomic.Int32
+	online  atomic.Int32
+	eid     atomic.Int32
+
+	// owned by the game loop
+	events   chan event
+	players  map[int32]*Player
+	tick     int64
+	tps      tpsMeter
+	autoSave bool
+	tasks    []*Task
+
+	mu        sync.Mutex
+	listeners []io.Closer
+	stopOnce  sync.Once
+	stopCh    chan struct{}
+	loopDone  chan struct{}
+}
+
+// New creates a server. log may be nil to log to stdout only.
+func New(cfg Config, log *Logger) (*Server, error) {
+	cfg.setDefaults()
+	if log == nil {
+		log = &Logger{out: os.Stdout, now: time.Now}
+	}
+	s := &Server{
+		cfg:      cfg,
+		log:      log,
+		cmds:     newCommandMap(),
+		access:   &access{whitelist: newPlayerList(cfg.Whitelist), whitelistOn: cfg.WhitelistOn, ops: newPlayerList(cfg.Ops)},
+		thr:      newThrottle(cfg.LoginThrottle),
+		authSem:  make(chan struct{}, 32),
+		events:   make(chan event, 4096),
+		players:  map[int32]*Player{},
+		autoSave: true,
+		stopCh:   make(chan struct{}),
+		loopDone: make(chan struct{}),
+	}
+	s.world = newWorld(s)
+	s.tps.reset(time.Now())
+	switch {
+	case cfg.VelocitySecret != "":
+		s.fwd = &forwarder{secret: []byte(cfg.VelocitySecret)}
+	case cfg.OnlineMode:
+		a, err := newAuthenticator(cfg.SessionServer)
+		if err != nil {
+			return nil, err
+		}
+		s.auth = a
+	}
+	registerBuiltins(s)
+	return s, nil
+}
+
+// Use adds modules. Call it before Run.
+func (s *Server) Use(mods ...Module) { s.modules = append(s.modules, mods...) }
+
+// Run initializes the modules, listens and runs the game loop until Stop is called.
+func (s *Server) Run() error {
+	if err := s.initModules(); err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp", s.cfg.Addr)
+	if err != nil {
+		return err
+	}
+	s.addListener(ln)
+	switch {
+	case s.fwd != nil:
+		s.log.Infof("Velocity modern forwarding is on: only players forwarded by Velocity can join")
+	case s.auth != nil:
+		s.log.Infof("Online mode: accounts are verified with %s", s.cfg.SessionServer)
+	default:
+		s.log.Warnf("Offline mode: accounts are not verified, so anyone can join under any name")
+	}
+	if s.cfg.RCONPassword != "" {
+		rl, err := net.Listen("tcp", s.cfg.RCONAddr)
+		if err != nil {
+			ln.Close()
+			return fmt.Errorf("rcon: %w", err)
+		}
+		s.addListener(rl)
+		s.log.Infof("RCON running on %s", rl.Addr())
+		go s.serveRCON(rl)
+	}
+	s.log.Infof("Listening on %s (Minecraft %s, protocol %d-%d, max %d players, view distance %d)",
+		ln.Addr(), VersionRange, versions[0].protocol, ProtocolVersion, s.cfg.MaxPlayers, s.cfg.ViewDistance)
+	go s.accept(ln)
+	s.loop()
+	time.Sleep(300 * time.Millisecond) // let disconnect messages go out
+	s.log.Infof("Server stopped")
+	return nil
+}
+
+func (s *Server) initModules() error {
+	names := make([]string, 0, len(s.modules))
+	for _, m := range s.modules {
+		if i, ok := m.(Initializer); ok {
+			if err := i.Init(s); err != nil {
+				return fmt.Errorf("module %s: %w", m.Name(), err)
+			}
+		}
+		names = append(names, m.Name())
+	}
+	if len(names) > 0 {
+		s.log.Infof("Modules: %s", strings.Join(names, ", "))
+	}
+	return nil
+}
+
+func (s *Server) addListener(c io.Closer) {
+	s.mu.Lock()
+	s.listeners = append(s.listeners, c)
+	s.mu.Unlock()
+}
+
+func (s *Server) closeListeners() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, l := range s.listeners {
+		l.Close()
+	}
+	s.listeners = nil
+}
+
+func (s *Server) accept(ln net.Listener) {
+	for {
+		nc, err := ln.Accept()
+		if err != nil {
+			if !errors.Is(err, net.ErrClosed) {
+				s.log.Warnf("accept: %v", err)
+			}
+			return
+		}
+		if int(s.conns.Add(1)) > s.cfg.MaxConnections {
+			s.conns.Add(-1)
+			nc.Close()
+			continue
+		}
+		go func() {
+			defer s.conns.Add(-1)
+			s.handleConn(nc)
+		}()
+	}
+}
+
+// Stop asks the server to stop. It may be called from any goroutine.
+func (s *Server) Stop() {
+	s.stopOnce.Do(func() { close(s.stopCh) })
+}
+
+func (s *Server) stopping() bool {
+	select {
+	case <-s.stopCh:
+		return true
+	default:
+		return false
+	}
+}
+
+// ---- for modules (game loop only) ----
+
+// World returns the world.
+func (s *Server) World() *World { return s.world }
+
+// Log returns the server log.
+func (s *Server) Log() *Logger { return s.log }
+
+// Tick returns the number of ticks since start.
+func (s *Server) Tick() int64 { return s.tick }
+
+// MaxPlayers returns the player limit.
+func (s *Server) MaxPlayers() int { return s.cfg.MaxPlayers }
+
+// Players returns the online players in the order they joined.
+func (s *Server) Players() []*Player {
+	out := make([]*Player, 0, len(s.players))
+	for _, p := range s.players {
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].eid < out[j].eid })
+	return out
+}
+
+// Player finds an online player by name (case-insensitive), or returns nil.
+func (s *Server) Player(name string) *Player {
+	for _, p := range s.players {
+		if strings.EqualFold(p.name, name) {
+			return p
+		}
+	}
+	return nil
+}
+
+// Broadcast sends a chat message to every player and the log.
+func (s *Server) Broadcast(msg Component) {
+	s.log.Infof("%s", msg.PlainText())
+	var built [3][]byte
+	for _, p := range s.players {
+		if p.messages != nil {
+			p.messages = append(p.messages, msg)
+		}
+		i := p.ver.packetIndex
+		if built[i] == nil {
+			built[i] = p.ver.systemChatPacket(msg, false)
+		}
+		p.conn.send(built[i])
+	}
+}
+
+// broadcastPacket builds one packet per version that is online and sends it to those players.
+// Packets are shared between connections of the same version.
+func (s *Server) broadcastPacket(build func(v *version) []byte, except *Player, filter func(*Player) bool) {
+	var built [3][]byte
+	for _, p := range s.players {
+		if p == except || (filter != nil && !filter(p)) {
+			continue
+		}
+		i := p.ver.packetIndex
+		if built[i] == nil {
+			built[i] = build(p.ver)
+		}
+		p.conn.send(built[i])
+	}
+}
+
+// RegisterCommand adds a command. Its name and aliases must not be taken already.
+func (s *Server) RegisterCommand(c Command) error { return s.cmds.register(c) }

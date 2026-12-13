@@ -1,0 +1,374 @@
+package server
+
+import "encoding/json"
+
+// Packet builders for the play, configuration and login states. Each version builds the packet
+// with the ids and fields it uses, looked up by packet name (see packets_gen.go).
+
+func (v *version) playLoginPacket(eid int32, maxPlayers, viewDistance int, mode GameMode, online bool) []byte {
+	return packet(v.playID("minecraft:login"), body(func(w *writer) {
+		w.i32(eid)
+		w.bool(false) // hardcore
+		w.varint(3)   // world names
+		w.str("minecraft:overworld")
+		w.str("minecraft:the_nether")
+		w.str("minecraft:the_end")
+		w.varint(int32(maxPlayers))
+		w.varint(int32(viewDistance))
+		w.varint(int32(viewDistance)) // simulation distance
+		w.bool(false)                 // reduced debug info
+		w.bool(true)                  // respawn screen
+		w.bool(false)                 // limited crafting
+		// spawn info
+		w.varint(0) // dimension type (minecraft:overworld)
+		w.str("minecraft:overworld")
+		if v.protocol < 778 {
+			w.i64(0) // hashed seed
+		}
+		w.i8(int8(mode))
+		if v.protocol >= 777 {
+			w.varint(0) // previous game mode: none (26.3 made it an optional varint)
+		} else {
+			w.u8(0xff) // previous game mode: none
+		}
+		if v.protocol < 778 {
+			w.bool(false) // debug world
+		}
+		w.bool(false) // flat world
+		w.bool(false) // death location
+		w.varint(0)   // portal cooldown
+		w.varint(63)  // sea level
+		w.bool(online)
+		w.bool(false) // enforces secure chat
+	}))
+}
+
+func (v *version) spawnPositionPacket(l Location) []byte {
+	return packet(v.playID("minecraft:set_default_spawn_position"), body(func(w *writer) {
+		w.str("minecraft:overworld")
+		w.position(int(l.X), int(l.Y), int(l.Z))
+		w.f32(l.Yaw)
+		w.f32(l.Pitch)
+	}))
+}
+
+func (v *version) updateViewPositionPacket(cx, cz int32) []byte {
+	return packet(v.playID("minecraft:set_chunk_cache_center"), body(func(w *writer) {
+		w.varint(cx)
+		w.varint(cz)
+	}))
+}
+
+func (v *version) unloadChunkPacket(cx, cz int32) []byte {
+	return packet(v.playID("minecraft:forget_level_chunk"), body(func(w *writer) {
+		w.i32(cz)
+		w.i32(cx)
+	}))
+}
+
+// levelChunksLoadStartPacket tells the client that the chunks around it are on their way. The
+// client stays on the "Loading terrain" screen after a login or respawn until it gets this.
+func (v *version) levelChunksLoadStartPacket() []byte {
+	return packet(v.playID("minecraft:game_event"), body(func(w *writer) {
+		w.u8(13) // event: level chunks load start
+		w.f32(0)
+	}))
+}
+
+func (v *version) chunkBatchStartPacket() []byte {
+	return packet(v.playID("minecraft:chunk_batch_start"))
+}
+
+func (v *version) chunkBatchFinishedPacket(n int32) []byte {
+	return packet(v.playID("minecraft:chunk_batch_finished"), body(func(w *writer) { w.varint(n) }))
+}
+
+func (v *version) healthPacket() []byte {
+	return packet(v.playID("minecraft:set_health"), body(func(w *writer) {
+		w.f32(20)
+		w.varint(20)
+		w.f32(5)
+	}))
+}
+
+func (v *version) gameModeChangePacket(m GameMode) []byte {
+	return packet(v.playID("minecraft:game_event"), body(func(w *writer) {
+		w.u8(3) // event: change game mode
+		w.f32(float32(m))
+	}))
+}
+
+func (v *version) positionPacket(teleportID int32, l Location) []byte {
+	return packet(v.playID("minecraft:player_position"), body(func(w *writer) {
+		w.varint(teleportID)
+		w.f64(l.X)
+		w.f64(l.Y)
+		w.f64(l.Z)
+		w.f64(0)
+		w.f64(0)
+		w.f64(0)
+		w.f32(l.Yaw)
+		w.f32(l.Pitch)
+		w.i32(0) // flags: all absolute
+	}))
+}
+
+func (v *version) keepAlivePacket(id int64) []byte {
+	return packet(v.playID("minecraft:keep_alive"), body(func(w *writer) { w.i64(id) }))
+}
+
+func (v *version) disconnectPacket(reason Component) []byte {
+	return packet(v.playID("minecraft:disconnect"), reason.nbt())
+}
+
+func (v *version) systemChatPacket(msg Component, actionBar bool) []byte {
+	return packet(v.playID("minecraft:system_chat"), msg.nbt(), body(func(w *writer) { w.bool(actionBar) }))
+}
+
+func (v *version) blockChangePacket(x, y, z int, state BlockState) []byte {
+	return packet(v.playID("minecraft:block_update"), body(func(w *writer) {
+		w.position(x, y, z)
+		w.varint(int32(v.block(state)))
+	}))
+}
+
+func (v *version) ackDigPacket(seq int32) []byte {
+	return packet(v.playID("minecraft:block_changed_ack"), body(func(w *writer) { w.varint(seq) }))
+}
+
+const (
+	infoAddPlayer         = 0x01
+	infoUpdateGameMode    = 0x04
+	infoUpdateListed      = 0x08
+	infoUpdateLatency     = 0x10
+	infoUpdateDisplayName = 0x20
+)
+
+func (v *version) playerInfoPacket(ps []*Player) []byte {
+	actions := byte(infoAddPlayer | infoUpdateGameMode | infoUpdateListed | infoUpdateLatency)
+	named := false
+	for _, p := range ps {
+		if len(p.listName) > 0 {
+			named = true
+			break
+		}
+	}
+	if named {
+		actions |= infoUpdateDisplayName
+	}
+	return packet(v.playID("minecraft:player_info_update"), body(func(w *writer) {
+		w.u8(actions)
+		w.varint(int32(len(ps)))
+		for _, p := range ps {
+			w.uuid(p.uuid)
+			w.str(p.name)
+			writeProperties(w, p.props)
+			w.varint(int32(p.mode))
+			w.bool(true) // listed
+			w.varint(p.ping)
+			if named {
+				writeListName(w, p)
+			}
+		}
+	}))
+}
+
+func (v *version) playerInfoGameModePacket(p *Player) []byte {
+	return packet(v.playID("minecraft:player_info_update"), body(func(w *writer) {
+		w.u8(infoUpdateGameMode)
+		w.varint(1)
+		w.uuid(p.uuid)
+		w.varint(int32(p.mode))
+	}))
+}
+
+func (v *version) playerInfoLatencyPacket(ps []*Player) []byte {
+	return packet(v.playID("minecraft:player_info_update"), body(func(w *writer) {
+		w.u8(infoUpdateLatency)
+		w.varint(int32(len(ps)))
+		for _, p := range ps {
+			w.uuid(p.uuid)
+			w.varint(p.ping)
+		}
+	}))
+}
+
+func (v *version) playerRemovePacket(u UUID) []byte {
+	return packet(v.playID("minecraft:player_info_remove"), body(func(w *writer) {
+		w.varint(1)
+		w.uuid(u)
+	}))
+}
+
+func (v *version) spawnEntityPacket(p *Player) []byte {
+	return packet(v.playID("minecraft:add_entity"), body(func(w *writer) {
+		w.varint(p.eid)
+		w.uuid(p.uuid)
+		w.varint(v.playerType)
+		w.f64(p.x)
+		w.f64(p.y)
+		w.f64(p.z)
+		w.u8(0) // velocity (zero is one byte)
+		w.i8(angle8(p.pitch))
+		w.i8(angle8(p.yaw))
+		w.i8(angle8(p.yaw))
+		w.varint(0) // object data
+	}))
+}
+
+func (v *version) entityDestroyPacket(eids ...int32) []byte {
+	return packet(v.playID("minecraft:remove_entities"), body(func(w *writer) {
+		w.varint(int32(len(eids)))
+		for _, e := range eids {
+			w.varint(e)
+		}
+	}))
+}
+
+func (v *version) relMovePacket(p *Player, dx, dy, dz int16) []byte {
+	return packet(v.playID("minecraft:move_entity_pos"), body(func(w *writer) {
+		w.varint(p.eid)
+		if v.protocol >= 777 {
+			props := int32(0) // on ground false, no steps
+			w.varint(props)
+			w.i16(dx)
+			w.i16(dy)
+			w.i16(dz)
+		} else {
+			w.i16(dx)
+			w.i16(dy)
+			w.i16(dz)
+			w.bool(false) // on ground
+		}
+	}))
+}
+
+func (v *version) entityLookPacket(p *Player) []byte {
+	return packet(v.playID("minecraft:move_entity_rot"), body(func(w *writer) {
+		w.varint(p.eid)
+		if v.protocol >= 777 {
+			w.bool(false) // on ground
+			w.i8(angle8(p.yaw))
+			w.i8(angle8(p.pitch))
+		} else {
+			w.i8(angle8(p.yaw))
+			w.i8(angle8(p.pitch))
+			w.bool(false) // on ground
+		}
+	}))
+}
+
+func (v *version) headRotationPacket(p *Player) []byte {
+	return packet(v.playID("minecraft:rotate_head"), body(func(w *writer) {
+		w.varint(p.eid)
+		w.i8(angle8(p.yaw))
+	}))
+}
+
+func (v *version) entityTeleportPacket(p *Player) []byte {
+	return packet(v.playID("minecraft:teleport_entity"), body(func(w *writer) {
+		w.varint(p.eid)
+		w.f64(p.x)
+		w.f64(p.y)
+		w.f64(p.z)
+		w.f64(0) // velocity
+		w.f64(0)
+		w.f64(0)
+		w.f32(p.yaw)
+		w.f32(p.pitch)
+		w.i32(0)      // flags: all absolute
+		w.bool(false) // on ground
+	}))
+}
+
+// declareCommandsPacket sends the command tree: each name takes an optional greedy string,
+// so the client recognizes the commands and sends them as typed.
+func (v *version) declareCommandsPacket(names []string) []byte {
+	const (
+		nodeRoot     = 0
+		nodeLiteral  = 1
+		nodeArgument = 2
+		executable   = 0x04
+	)
+	parser := int32(5) // brigadier:string
+	if v.protocol >= 778 {
+		parser = 20 // minecraft:greedy_string
+	}
+	return packet(v.playID("minecraft:commands"), body(func(w *writer) {
+		w.varint(int32(1 + 2*len(names)))
+		w.u8(nodeRoot)
+		w.varint(int32(len(names)))
+		for i := range names {
+			w.varint(int32(1 + 2*i))
+		}
+		for i, n := range names {
+			w.u8(nodeLiteral | executable)
+			w.varint(1)
+			w.varint(int32(2 + 2*i))
+			w.str(n)
+
+			w.u8(nodeArgument | executable)
+			w.varint(0)
+			w.str("args")
+			w.varint(parser)
+			if v.protocol < 778 {
+				w.varint(2) // brigadier:string: greedy
+			}
+		}
+		w.varint(0) // root index
+	}))
+}
+
+// ---- configuration ----
+
+func (v *version) knownPacksRequest() []byte {
+	return packet(v.configID("minecraft:select_known_packs"), body(func(w *writer) {
+		w.varint(1)
+		w.str("minecraft")
+		w.str("core")
+		w.str(v.name)
+	}))
+}
+
+func (v *version) featureFlagsPacket() []byte {
+	return packet(v.configID("minecraft:update_enabled_features"), body(func(w *writer) {
+		w.varint(1)
+		w.str("minecraft:vanilla")
+	}))
+}
+
+func (v *version) finishConfigurationPacket() []byte {
+	return packet(v.configID("minecraft:finish_configuration"))
+}
+
+// ---- login ----
+
+func (v *version) loginDisconnect(reason Component) []byte {
+	j, _ := json.Marshal(reason)
+	return packet(v.loginID("minecraft:login_disconnect"), body(func(w *writer) { w.str(string(j)) }))
+}
+
+func (v *version) loginSuccessPacket(prof *profile, options byte) []byte {
+	return packet(v.loginID("minecraft:login_finished"), body(func(w *writer) {
+		w.uuid(prof.uuid)
+		w.str(prof.name)
+		writeProperties(w, prof.props)
+		w.b = append(w.b, make([]byte, 16)...) // session id (telemetry only)
+		if v.protocol >= 778 {
+			w.u8(options)
+		}
+	}))
+}
+
+// writeProperties writes GameProfile properties (such as the skin).
+func writeProperties(w *writer, props []property) {
+	w.varint(int32(len(props)))
+	for _, p := range props {
+		w.str(p.Name)
+		w.str(p.Value)
+		w.bool(p.Signature != nil)
+		if p.Signature != nil {
+			w.str(*p.Signature)
+		}
+	}
+}

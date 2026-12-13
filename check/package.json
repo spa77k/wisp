@@ -1,0 +1,19 @@
+{
+  "name": "wisp-scratch-check",
+  "version": "1.0.0",
+  "description": "スプリーフ自作サーバーの動作確認ボット",
+  "main": "index.js",
+  "scripts": {
+    "check": "node check.js 127.0.0.1 25583",
+    "restore": "node restorecheck.js 127.0.0.1 25583",
+    "check:via": "node viaproxy.js 127.0.0.1 25583"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "mineflayer": "^4.39.0"
+  },
+  "private": true
+}

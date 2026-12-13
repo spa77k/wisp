@@ -1,0 +1,365 @@
+package server
+
+import (
+	"math"
+	"time"
+)
+
+// The game loop owns players, the world and the modules, and handles everything at 20 ticks a second.
+
+type eventKind int
+
+const (
+	evJoin eventKind = iota
+	evQuit
+	evMove
+	evLook
+	evDig
+	evKeepAlive
+	evTeleportConfirm
+	evChat
+	evCommand
+	evExec
+	evFunc
+)
+
+type event struct {
+	kind       eventKind
+	p          *Player
+	x, y, z    float64
+	yaw, pitch float32
+	hasPos     bool
+	hasRot     bool
+	dig        Dig
+	seq        int32
+	keepAlive  int64
+	teleportID int32
+	text       string
+	exec       *execRequest
+	onGround   bool
+	fn         func()
+}
+
+// execRequest runs a console or RCON command on the loop and returns its output.
+type execRequest struct {
+	sender *bufferSender
+	line   string
+	done   chan struct{}
+}
+
+// post queues an event without waiting. It is for callers that must not block (Post may be
+// called from the game loop itself); when the queue is full the event is dropped.
+func (s *Server) post(e event) {
+	select {
+	case s.events <- e:
+	default:
+		s.log.Warnf("event queue is full: an event was dropped")
+		if e.exec != nil {
+			close(e.exec.done)
+		}
+	}
+}
+
+// postFrom queues an event from a player's reader goroutine. When the queue is full it waits,
+// so the reader stops reading and only that client is slowed down; no event is lost, the quit
+// included.
+func (s *Server) postFrom(e event) {
+	select {
+	case s.events <- e:
+	case <-s.loopDone:
+	}
+}
+
+func (s *Server) loop() {
+	defer close(s.loopDone)
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.stopCh:
+			s.shutdown()
+			return
+		case now := <-ticker.C:
+			s.step(now)
+		}
+	}
+}
+
+func (s *Server) step(now time.Time) {
+	s.tick++
+	// only the events queued so far: readers keep adding while they are handled
+	for n := len(s.events); n > 0; n-- {
+		s.handle(<-s.events)
+	}
+	s.tickPlayers()
+	for _, p := range s.players {
+		if len(p.effects) > 0 || p.fireTicks > 0 {
+			p.tickEffects()
+		}
+		if p.usingSince != 0 {
+			s.tickUseItem(p)
+		}
+	}
+	s.world.tickEntities()
+	s.runTasks()
+	for _, m := range s.modules {
+		if h, ok := m.(TickHandler); ok {
+			h.OnTick(s.tick)
+		}
+	}
+	s.tps.tick(now)
+}
+
+func (s *Server) shutdown() {
+	s.log.Infof("Stopping server")
+	s.closeListeners()
+	for _, m := range s.modules {
+		if h, ok := m.(StopHandler); ok {
+			h.OnStop()
+		}
+	}
+	reason := Translate("multiplayer.disconnect.server_shutdown")
+	for _, p := range s.Players() {
+		p.Kick(reason)
+	}
+	// answer commands still queued
+	for {
+		select {
+		case e := <-s.events:
+			if e.exec != nil {
+				close(e.exec.done)
+			}
+		default:
+			return
+		}
+	}
+}
+
+func (s *Server) handle(e event) {
+	if e.kind == evExec {
+		s.cmds.dispatch(s, e.exec.sender, e.exec.line)
+		close(e.exec.done)
+		return
+	}
+	if e.kind == evFunc {
+		e.fn()
+		return
+	}
+	if e.kind == evJoin {
+		s.join(e.p)
+		return
+	}
+	p := e.p
+	if !p.online {
+		return
+	}
+	switch e.kind {
+	case evQuit:
+		s.removePlayer(p, nil)
+	case evMove:
+		s.move(p, e)
+	case evLook:
+		s.move(p, e)
+	case evDig:
+		s.dig(p, e.dig, e.seq)
+	case evKeepAlive:
+		if e.keepAlive == p.kaID && p.kaAt != 0 {
+			p.kaAt = 0
+			p.ping = int32(min(time.Now().UnixMilli()-p.kaSentAt, math.MaxInt32))
+		}
+	case evTeleportConfirm:
+		if p.pendingTeleport && e.teleportID == p.tid {
+			p.pendingTeleport = false
+		}
+	case evChat:
+		s.chat(p, e.text)
+	case evCommand:
+		s.playerCommand(p, e.text)
+	}
+}
+
+func (s *Server) join(p *Player) {
+	// the same account is already online: the old connection goes
+	for _, old := range s.players {
+		if old.uuid == p.uuid {
+			old.Kick(Translate("multiplayer.disconnect.duplicate_login"))
+			break
+		}
+	}
+	if len(s.players) >= s.cfg.MaxPlayers {
+		p.conn.kickLater(p.ver.disconnectPacket(Translate("multiplayer.disconnect.server_full")))
+		return
+	}
+	if p.inv == nil {
+		p.initState()
+	}
+	spawn := s.world.spawn
+	p.x, p.y, p.z, p.yaw, p.pitch = spawn.X, spawn.Y, spawn.Z, spawn.Yaw, spawn.Pitch
+	p.lastX, p.lastY, p.lastZ = p.x, p.y, p.z
+	p.tid = 1
+	p.pendingTeleport = true
+	p.op = s.access.isOp(p.uuid, p.name)
+
+	c := p.conn
+	v := p.ver
+	c.send(v.playLoginPacket(p.eid, s.cfg.MaxPlayers, s.cfg.ViewDistance, p.mode, s.cfg.OnlineMode))
+	c.send(v.declareCommandsPacket(s.cmds.visible(p.op)))
+	c.send(v.spawnPositionPacket(spawn))
+	c.send(v.positionPacket(p.tid, spawn))
+	c.send(v.healthPacket())
+	c.send(v.gameModeChangePacket(p.mode))
+	p.sendInventory()
+	p.sendHeldSlot()
+	s.world.sendInitialChunks(p)
+
+	// the newcomer learns about everyone else
+	if len(s.players) > 0 {
+		existing := s.Players()
+		c.send(v.playerInfoPacket(existing))
+		for _, other := range existing {
+			c.send(v.spawnEntityPacket(other))
+		}
+	}
+	s.players[p.eid] = p
+	p.online = true
+	s.online.Store(int32(len(s.players)))
+
+	// everyone, the newcomer included, learns about the newcomer
+	s.broadcastPacket(func(v *version) []byte { return v.playerInfoPacket([]*Player{p}) }, nil, nil)
+	s.broadcastPacket(func(v *version) []byte { return v.spawnEntityPacket(p) }, p, nil)
+	s.log.Infof("%s[/%s] logged in with entity id %d at (%.1f, %.1f, %.1f)", p.name, p.addr, p.eid, p.x, p.y, p.z)
+	s.Broadcast(Translate("multiplayer.player.joined", Text(p.name)).Color("yellow"))
+	for _, m := range s.modules {
+		if h, ok := m.(JoinHandler); ok {
+			h.OnJoin(p)
+		}
+	}
+}
+
+// removePlayer takes a player off the server. reason is logged when not nil.
+func (s *Server) removePlayer(p *Player, reason Component) {
+	if !p.online {
+		return
+	}
+	p.online = false
+	for b := range p.bossBars {
+		delete(b.players, p)
+	}
+	delete(s.players, p.eid)
+	s.online.Store(int32(len(s.players)))
+	s.broadcastPacket(func(v *version) []byte { return v.playerRemovePacket(p.uuid) }, nil, nil)
+	s.broadcastPacket(func(v *version) []byte { return v.entityDestroyPacket(p.eid) }, nil, nil)
+	if reason != nil {
+		s.log.Infof("%s lost connection: %s", p.name, reason.PlainText())
+	} else {
+		s.log.Infof("%s lost connection: Disconnected", p.name)
+	}
+	s.Broadcast(Translate("multiplayer.player.left", Text(p.name)).Color("yellow"))
+	for _, m := range s.modules {
+		if h, ok := m.(QuitHandler); ok {
+			h.OnQuit(p)
+		}
+	}
+}
+
+func (s *Server) move(p *Player, e event) {
+	if p.pendingTeleport {
+		return // the client has not caught up with a teleport yet
+	}
+	if e.hasPos {
+		if math.IsNaN(e.x) || math.IsNaN(e.y) || math.IsNaN(e.z) || math.IsInf(e.x+e.y+e.z, 0) {
+			return
+		}
+		// as vanilla clamps them
+		e.x = max(min(e.x, maxHorizontal), -maxHorizontal)
+		e.z = max(min(e.z, maxHorizontal), -maxHorizontal)
+		e.y = max(min(e.y, maxVertical), -maxVertical)
+		dy := e.y - p.y
+		p.velX, p.velY, p.velZ = e.x-p.x, dy, e.z-p.z
+		p.moveTick = s.tick
+		p.x, p.y, p.z = e.x, e.y, e.z
+		s.world.updateView(p)
+		s.trackFall(p, dy, e.onGround)
+	} else {
+		s.trackFall(p, 0, e.onGround)
+	}
+	if e.hasRot {
+		p.yaw, p.pitch = e.yaw, e.pitch
+	}
+	tid := p.tid
+	for _, m := range s.modules {
+		if h, ok := m.(MoveHandler); ok {
+			h.OnMove(p)
+			if !p.online || p.tid != tid {
+				return // teleported or kicked
+			}
+		}
+	}
+	s.broadcastMove(p, e.hasPos, e.hasRot)
+}
+
+// The coordinates a client may move to, as in vanilla.
+const (
+	maxHorizontal = 3.0e7
+	maxVertical   = 2.0e7
+)
+
+func (s *Server) broadcastMove(p *Player, moved, rotated bool) {
+	if moved {
+		dx := math.Round((p.x - p.lastX) * 4096)
+		dy := math.Round((p.y - p.lastY) * 4096)
+		dz := math.Round((p.z - p.lastZ) * 4096)
+		if math.Abs(dx) > 32767 || math.Abs(dy) > 32767 || math.Abs(dz) > 32767 {
+			s.broadcastPacket(func(v *version) []byte { return v.entityTeleportPacket(p) }, p, nil)
+		} else {
+			dx, dy, dz := int16(dx), int16(dy), int16(dz)
+			s.broadcastPacket(func(v *version) []byte { return v.relMovePacket(p, dx, dy, dz) }, p, nil)
+		}
+		p.lastX, p.lastY, p.lastZ = p.x, p.y, p.z
+	}
+	if rotated {
+		s.broadcastPacket(func(v *version) []byte { return v.entityLookPacket(p) }, p, nil)
+		s.broadcastPacket(func(v *version) []byte { return v.headRotationPacket(p) }, p, nil)
+	}
+}
+
+func (s *Server) dig(p *Player, d Dig, seq int32) {
+	for _, m := range s.modules {
+		if h, ok := m.(DigHandler); ok {
+			h.OnDig(p, d)
+			if !p.online {
+				return
+			}
+		}
+	}
+	if d.Status == DigStarted || d.Status == DigFinished {
+		// the client may have predicted the break: tell it what the block really is
+		p.conn.send(p.ver.blockChangePacket(d.X, d.Y, d.Z, s.world.Block(d.X, d.Y, d.Z)))
+	}
+	p.conn.send(p.ver.ackDigPacket(seq))
+}
+
+// tickPlayers handles keep-alives (sent every 10 seconds; no answer within 15 seconds
+// disconnects), the chat spam counter and the ping shown in the player list.
+func (s *Server) tickPlayers() {
+	send := s.tick%200 == 0
+	for _, p := range s.players {
+		if p.chatSpam > 0 {
+			p.chatSpam--
+		}
+		if p.kaAt > 0 && s.tick-p.kaAt > 300 {
+			p.Kick(Translate("disconnect.timeout"))
+			continue
+		}
+		if send && p.kaAt == 0 {
+			p.kaID = s.tick*1000 + int64(p.eid)
+			p.kaAt = s.tick
+			p.kaSentAt = time.Now().UnixMilli()
+			p.conn.send(p.ver.keepAlivePacket(p.kaID))
+		}
+	}
+	if send && len(s.players) > 0 {
+		ps := s.Players()
+		s.broadcastPacket(func(v *version) []byte { return v.playerInfoLatencyPacket(ps) }, nil, nil)
+	}
+}
