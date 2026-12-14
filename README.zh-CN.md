@@ -2,13 +2,17 @@
 
 [English](README.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | **简体中文**
 
-wisp 是一个用于运行 Go 自定义小游戏的 Minecraft Java 版服务器。可以先在本地试玩内置的 Spleef，再把自己的游戏作为模块编译到服务器中。
+wisp 是用来运行 Go 小游戏的 Minecraft Java 版服务器。它负责玩家连接、区块、聊天和命令，你可以从玩法规则写起。仓库自带可直接运行的 Spleef（雪地挖掘）示例。
 
-## 在本地试玩 Spleef
+## 什么情况下适合用 wisp
 
-在仓库根目录选择 Docker 或 Go。直接运行需要 Go 1.27 或更新版本；用 Docker 不需要在本机安装 Go。
+如果每局可以从新世界开始，比如自定义竞技场或限时活动，可以把玩法写成 Go 模块，编译到 wisp 中。如果要保存生存世界，或需要加载 Paper 插件，请使用其他服务端。
 
-**Docker**
+## 启动 Spleef 并确认能玩
+
+请使用 Minecraft Java 版 **26.2、26.3 或 26.4**。从仓库根目录运行以下任一组命令。Docker 方式无需在本机安装 Go；直接运行源码需要 Go 1.27 或更新版本。
+
+**用 Docker 启动，仅允许本机访问端口：**
 
 ```sh
 docker build -t wisp .
@@ -16,44 +20,93 @@ docker run -d --name wisp -p 127.0.0.1:25565:25565 wisp
 docker logs wisp
 ```
 
-**Go**
+**用 Go 启动，请在自己管理的设备和网络中运行：**
 
 ```sh
 go run ./cmd/wisp
 ```
 
-日志出现 `Listening on …` 后，使用 Java 版 26.2、26.3 或 26.4 连接 `localhost:25565`。挖掉雪块即可破坏脚下的平台，掉下去后会回到出生点。Docker 服务器用 `docker stop wisp` 停止；用 Go 启动时按 Ctrl+C。
+日志出现 `Listening on` 后，连接 `localhost:25565`。挖掉脚下的雪并掉下去；如果被传回出生点，Spleef 就已运行。关闭时，Docker 用 `docker stop wisp`，Go 用 Ctrl+C。Go 启动方式会在所有网络接口监听；只在本机试玩时，请使用上面的 Docker 命令，或在防火墙中限制外部连接。
 
-## 不适用于需要保存世界的服务器
+## 谁可以加入，重启后保留什么
 
-服务器只在内存中运行一个主世界。世界改动、白名单和管理员名单都不会保存。wisp 不提供完整的原版生存服务器功能，也不能加载 Paper 插件。
+- **直接连接：** 保留默认的 `ONLINE_MODE=true`，由 Mojang 验证账号。`ONLINE_MODE=false` 不验证玩家名称，只适合隔离测试。
+- **通过 Velocity 连接：** 启用 modern forwarding，并在两端设置相同密钥。配置 `VELOCITY_FORWARDING_SECRET` 后，服务器会拒绝客户端直连。
+- **重启后：** 世界及运行时修改的白名单、管理员列表不会保存。`save-all` 仅提供兼容响应，不写入世界数据。需要每次使用同一份名单时，在启动前设置 `WHITELIST` 和 `OPS`。
 
-直接连接时请保留默认开启的 Mojang 账户验证。通过 Velocity 连接时使用现代转发（modern forwarding），并在两端配置同一转发密钥。不要把 RCON 端口暴露到公网。
+## 常用设置和命令
 
-## 修改服务器设置
+在启动前设置环境变量。`SERVER_PORT` 默认为 `25565`，`MAX_PLAYERS` 默认为 `20`。`MODULES` 用逗号分隔已编译进服务端的模块名。不设置则加载所有已注册模块（自带程序只有 Spleef）。
 
-在启动前设置环境变量。内置的可执行文件默认加载 Spleef；`MODULES` 只能选择已编译到该程序中的模块。
+玩家可使用 `/help`、`/list` 和 `/msg`。管理员还可以使用 `/say`、`/kick` 和 `/stop` 等命令。用于远程执行命令的 RCON 默认关闭，只有设置 `RCON_PASSWORD` 才会启用。RCON 会话拥有管理员权限，不要向公网开放该端口。
 
-- `SERVER_PORT`: `25565`
-- `MAX_PLAYERS`: `20`
-- `ONLINE_MODE`: `true`
-- `MODULES`: `spleef`
+[完整的设置与命令，以及 RCON 和 Velocity 的配置说明（英语）](docs/reference.en.md)
 
-[查看环境变量、命令、RCON 和 Velocity 的完整设置（英文）](docs/reference.en.md)
+## 把第一个 Go 模块编译进服务器
 
-## 编写和测试 Go 模块
+在本仓库创建 `cmd/wisp-pad/main.go`。示例会放一个石头方块，并把出生点设在它正上方。添加玩法时，可以实现 `OnDig` 或 `OnTick` 等回调。操作世界和玩家的 API 应从游戏循环中的回调或命令处理函数调用。
 
-[Spleef](games/spleef/spleef.go) · [launcher](launcher/launcher.go)
+```go
+package main
 
-可以从 Spleef 源码入手。在模块包内调用 `server.RegisterModule` 注册模块，再在调用 `launcher.Main` 的程序中导入这个包。只想启用部分模块时，用 `MODULES` 选择。在模块回调或命令处理器等服务器游戏循环内部调用世界和玩家 API。
+import (
+	"github.com/spa77k/wisp/launcher"
+	"github.com/spa77k/wisp/server"
+)
 
-用 `server.NewTestServer` 测试模块时不需要监听网络端口。运行全部 Go 测试：
+type pad struct{}
+
+func (pad) Name() string { return "pad" }
+
+func (pad) Init(s *server.Server) error {
+	w := s.World()
+	w.SetBlock(0, 64, 0, server.MustBlock("stone"))
+	w.SetSpawn(server.Location{X: 0.5, Y: 65, Z: 0.5})
+	return nil
+}
+
+func init() { server.RegisterModule("pad", func() server.Module { return pad{} }) }
+func main() { launcher.Main() }
+```
+
+先关掉自带的服务器，再运行下面的命令，连接 `localhost:25565`。如果出生在石头上，就说明模块已加载。
 
 ```sh
+MODULES=pad go run ./cmd/wisp-pad
+```
+
+把下面的代码保存为 `cmd/wisp-pad/main_test.go`，不开放端口也能验证初始化。[Spleef 的测试](games/spleef/spleef_test.go)还演示了如何模拟挖掘和移动。
+
+```go
+package main
+
+import (
+	"testing"
+
+	"github.com/spa77k/wisp/server"
+)
+
+func TestPad(t *testing.T) {
+	ts, err := server.NewTestServer(server.Config{ViewDistance: 4}, pad{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ts.World().Block(0, 64, 0); got != server.MustBlock("stone") {
+		t.Fatalf("spawn pad block = %v, want stone", got)
+	}
+}
+```
+
+```sh
+go test ./cmd/wisp-pad
 go test ./...
 ```
 
-[Spleef tests](games/spleef/spleef_test.go)
+## 无法启动或加入时怎么检查
+
+- **端口无法绑定：** 检查自带服务器或示例是否仍在运行。Go 可用 `SERVER_PORT=25566 go run ./cmd/wisp`，Docker 可使用 `-p 127.0.0.1:25566:25565`；连接时也用 `25566`。
+- **客户端版本不兼容：** 在客户端启动器确认是否使用上面列出的三个 Java 版版本之一。其他版本请参照技术文档中的协议转换说明，测试组合后再邀请玩家。
+- **提示需要 Velocity 或无法登录：** 启用了转发就通过代理加入；直接连接时，检查客户端是否已登录 Minecraft 账号。
 
 ## 许可证
 
