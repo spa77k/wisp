@@ -234,7 +234,6 @@ func TestBuildMainSource(t *testing.T) {
 	src := buildMainSource([]string{"example.com/a", "example.com/a", "example.com/b"})
 	for _, want := range []string{
 		`"github.com/spa77k/wisp/launcher"`,
-		`_ "github.com/spa77k/wisp/games/spleef"`,
 		`_ "github.com/spa77k/wisp/modules/worldsave"`,
 		`_ "github.com/spa77k/wisp/modules/blockupdate"`,
 		`_ "example.com/a"`,

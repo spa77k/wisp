@@ -3,7 +3,6 @@
 package main
 
 import (
-	_ "github.com/spa77k/wisp/games/spleef"
 	"github.com/spa77k/wisp/launcher"
 	_ "github.com/spa77k/wisp/modules/blockupdate"
 	_ "github.com/spa77k/wisp/modules/worldsave"

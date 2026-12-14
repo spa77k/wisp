@@ -11,7 +11,7 @@ import (
 // Modules can register themselves by name, usually from an init function, so that a program
 // only has to import their packages:
 //
-//	func init() { server.RegisterModule("spleef", func() server.Module { return New() }) }
+//	func init() { server.RegisterModule("mymod", func() server.Module { return New() }) }
 //
 // The launcher package then picks the registered modules named in the MODULES setting or in
 // wisp.json.

@@ -2,7 +2,6 @@ FROM golang:1.27-alpine AS build
 WORKDIR /src
 COPY go.mod ./
 COPY server ./server
-COPY games ./games
 COPY modules ./modules
 COPY cmd ./cmd
 COPY launcher ./launcher

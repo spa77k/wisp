@@ -2,13 +2,13 @@
 
 [English](README.md) | [日本語](README.ja.md) | **한국어** | [简体中文](README.zh-CN.md)
 
-wisp는 Go로 작성한 미니게임을 실행하는 Minecraft: Java Edition 서버입니다. 접속과 플레이어, 청크, 채팅, 명령어는 서버가 처리하므로 게임 규칙부터 작성할 수 있습니다. 함께 제공되는 스플리프(Spleef)는 바로 플레이할 수 있는 예제입니다.
+wisp는 Go로 작성한 미니게임을 실행하는 Minecraft: Java Edition 서버입니다. 접속과 플레이어, 청크, 채팅, 명령어는 서버가 처리하므로 게임 규칙부터 작성할 수 있습니다.
 
 ## 어떤 서버에 적합한가요?
 
 매번 처음 상태에서 시작해도 되는 미니게임이나 이벤트를 운영할 때 적합합니다. 함께 제공되는 `worldsave`, `blockupdate` 모듈을 켜면 간단한 물·용암, 떨어지는 블록, 작물, 레드스톤이 있는 작은 영구 월드로도 쓸 수 있습니다. 규칙을 Go 모듈로 작성해서 서버에 포함합니다. Paper 플러그인을 쓰려면 다른 서버를 선택하세요.
 
-## 스플리프를 실행하고 확인하기
+## 실행하고 동작 확인하기
 
 Minecraft: Java Edition **26.2, 26.3, 26.4** 중 하나로 접속합니다. 아래 명령은 저장소의 루트에서 실행하세요. Docker를 쓰면 Go를 따로 설치할 필요가 없으며, 소스에서 바로 실행하려면 Go 1.27 이상이 필요합니다.
 
@@ -26,7 +26,7 @@ docker logs wisp
 go run ./cmd/wisp
 ```
 
-로그에 `Listening on`이 나오면 `localhost:25565`로 접속합니다. 발밑의 눈을 부수고 떨어졌을 때 시작 지점으로 돌아오면 스플리프가 동작한 것입니다. 종료하려면 Docker는 `docker stop wisp`, Go는 Ctrl+C를 사용합니다. Go 실행기는 모든 네트워크 인터페이스에서 연결을 받습니다. 로컬에서만 쓰려면 위의 Docker 명령으로 실행하거나 방화벽에서 외부 접속을 막으세요.
+로그에 `Listening on`이 나오면 `localhost:25565`로 접속합니다. 기본 실행 파일은 모듈이 꺼진 상태로 시작하므로 모듈을 켜거나 직접 게임을 추가하기 전까지 월드가 비어 있습니다. 함께 제공되는 모듈을 써 보려면 `MODULES=worldsave,blockupdate go run ./cmd/wisp`로 실행합니다(Docker에서는 `-e MODULES=worldsave,blockupdate`, 월드를 유지하려면 `-v wisp-world:/data/world`도 추가). 종료하려면 Docker는 `docker stop wisp`, Go는 Ctrl+C를 사용합니다. Go 실행기는 모든 네트워크 인터페이스에서 연결을 받습니다. 로컬에서만 쓰려면 위의 Docker 명령으로 실행하거나 방화벽에서 외부 접속을 막으세요.
 
 ## 접속 인증과 재시작 후 남는 설정
 
@@ -36,7 +36,7 @@ go run ./cmd/wisp
 
 ## 자주 사용하는 설정과 명령어
 
-설정은 `wisp.json`과 환경 변수에서 읽으며 환경 변수가 우선입니다. `SERVER_PORT`의 기본값은 `25565`, `MAX_PLAYERS`는 `20`입니다. `MODULES`에는 서버에 포함한 모듈 이름을 쉼표로 구분해 지정합니다. `MODULES`와 `wisp.json`의 `modules`가 모두 없으면 기본 모듈(기본 실행 파일에서는 `spleef`)을 불러옵니다.
+설정은 `wisp.json`과 환경 변수에서 읽으며 환경 변수가 우선입니다. `SERVER_PORT`의 기본값은 `25565`, `MAX_PLAYERS`는 `20`입니다. `MODULES`에는 서버에 포함한 모듈 이름을 쉼표로 구분해 지정합니다. `MODULES`와 `wisp.json`의 `modules`가 모두 없으면 기본으로 활성화된 모듈을 불러옵니다(기본 실행 파일에는 없음).
 
 플레이어는 `/help`, `/list`, `/msg`를 사용할 수 있습니다. 관리자는 `/say`, `/kick`, `/stop`도 쓸 수 있습니다. 원격 명령 기능인 RCON은 `RCON_PASSWORD`를 지정할 때만 켜집니다. RCON은 관리자 권한으로 실행되므로 포트를 공개 인터넷에 노출하지 마세요.
 
@@ -51,14 +51,13 @@ go run ./cmd/wisp
   "port": 25565,
   "motd": "A Minecraft Server",
   "modules": {
-    "spleef": {},
     "worldsave": { "dir": "world", "interval": 6000 },
     "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true }
   }
 }
 ```
 
-`modules`를 `{}`로 하면 모듈 없이 실행합니다. `modules`를 적지 않으면 `MODULES`가 없는 한 기본 모듈을 불러옵니다. 키는 환경 변수의 카멜 케이스 형태입니다(`maxPlayers`, `viewDistance`, `onlineMode`, `whitelist`, `ops`, `rconPort`, `rconPassword`, `logDir` 등).
+`modules`를 `{}`로 하면 모듈 없이 실행합니다. `modules`를 적지 않으면 `MODULES`가 없는 한 기본으로 활성화된 모듈을 불러옵니다(기본 실행 파일에는 없음). 키는 환경 변수의 카멜 케이스 형태입니다(`maxPlayers`, `viewDistance`, `onlineMode`, `whitelist`, `ops`, `rconPort`, `rconPassword`, `logDir` 등).
 
 `wisp`는 모듈과 빌드 CLI도 겸합니다.
 
@@ -66,7 +65,7 @@ go run ./cmd/wisp
 wisp module list                  # 등록된 모듈과 활성화 여부
 wisp module info blockupdate      # 설명·버전·설정 항목
 wisp module enable blockupdate    # wisp.json 수정
-wisp module disable spleef
+wisp module disable worldsave
 wisp module add example.com/mymod # 외부 Go 모듈 기록
 wisp module remove example.com/mymod
 wisp build -o wisp-server         # 기본 포함·외부 모듈로 다시 빌드
@@ -74,7 +73,6 @@ wisp build -o wisp-server         # 기본 포함·외부 모듈로 다시 빌�
 
 함께 제공되는 모듈:
 
-- **`spleef`**(기본): 예제 게임.
 - **`worldsave`**: 블록·표지판·스폰 위치·시간을 `world/world.json.gz`에 저장하고 시작할 때 읽습니다. `interval`(기본 6000틱)마다, `/save-all`, 종료 시 저장합니다. `/save-off`는 자동 저장을 멈추고 `/save-on`은 다시 켜며 종료 시에는 저장합니다.
 - **`blockupdate`**: 물과 용암이 최대 7/3블록 흐르고, 모래와 자갈이 떨어지고, 밀·당근·감자·비트·네더 사마귀·카카오·스위트 베리·사탕수수가 자라며, 기본 레드스톤(와이어·횃불·레버·버튼·램프)이 동작합니다. 켜져 있는 동안 플레이어의 블록 설치·파괴도 가능합니다. 바닐라를 완전히 재현한 것이 아닌 간단한 모델로, 유체는 공기에만 흐르고 피스톤·비교기·중계기 등은 없습니다.
 
@@ -113,7 +111,7 @@ func main() { launcher.Main() }
 MODULES=pad go run ./cmd/wisp-pad
 ```
 
-다음 코드를 `cmd/wisp-pad/main_test.go`에 저장합니다. 서버 포트를 열지 않고도 초기화를 확인할 수 있습니다. [스플리프 테스트](games/spleef/spleef_test.go)에는 블록을 부수거나 플레이어를 움직이는 예제도 있습니다.
+다음 코드를 `cmd/wisp-pad/main_test.go`에 저장합니다. 서버 포트를 열지 않고도 초기화를 확인할 수 있습니다. `server/`의 테스트에는 블록·예약 틱·블록 부수기·플레이어 이동을 확인하는 예제도 있습니다.
 
 ```go
 package main

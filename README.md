@@ -2,13 +2,13 @@
 
 **English** | [日本語](README.ja.md) | [한국어](README.ko.md) | [简体中文](README.zh-CN.md)
 
-wisp is a Minecraft: Java Edition server for minigames you write in Go. It handles connections, players, chunks, chat and commands so your code can focus on the game. The bundled Spleef is a runnable example.
+wisp is a Minecraft: Java Edition server for minigames you write in Go. It handles connections, players, chunks, chat and commands so your code can focus on the game.
 
 ## When to use wisp
 
 Choose wisp for a custom arena or event that can start from a fresh world each time, or enable the bundled `worldsave` and `blockupdate` modules for a small persistent world with simple fluids, falling blocks, crops and redstone. You compile its rules into the server as a Go module. If you need Paper plugins, use a different server.
 
-## Run Spleef and verify it works
+## Run the server and verify it works
 
 Use a Java Edition **26.2, 26.3 or 26.4** client. Run the following from the repository root. Docker does not need Go on your machine; to run from source directly, install Go 1.27 or later.
 
@@ -26,7 +26,7 @@ docker logs wisp
 go run ./cmd/wisp
 ```
 
-Wait for `Listening on` in the logs, then connect to `localhost:25565`. Break the snow under your feet and fall: Spleef should return you to spawn. Stop Docker with `docker stop wisp`, or press Ctrl+C for the Go process. The Go launcher listens on all interfaces; if you only want local access, use the Docker command above or restrict incoming access with your firewall.
+Wait for `Listening on` in the logs, then connect to `localhost:25565`. The bundled binary starts with no modules enabled, so the world is empty until you enable a module or add your own game. To try the bundled modules, run with `MODULES=worldsave,blockupdate go run ./cmd/wisp` (for Docker, add `-e MODULES=worldsave,blockupdate` and optionally `-v wisp-world:/data/world` to keep the world). Stop Docker with `docker stop wisp`, or press Ctrl+C for the Go process. The Go launcher listens on all interfaces; if you only want local access, use the Docker command above or restrict incoming access with your firewall.
 
 ## Choose who can join and what survives a restart
 
@@ -36,7 +36,7 @@ Wait for `Listening on` in the logs, then connect to `localhost:25565`. Break th
 
 ## Settings and commands to start with
 
-Settings come from `wisp.json` and environment variables (environment variables win). `SERVER_PORT` defaults to `25565` and `MAX_PLAYERS` to `20`. `MODULES` selects compiled modules by name, separated by commas; if neither `MODULES` nor `modules` in `wisp.json` is set, the default modules are loaded (`spleef` in the bundled executable).
+Settings come from `wisp.json` and environment variables (environment variables win). `SERVER_PORT` defaults to `25565` and `MAX_PLAYERS` to `20`. `MODULES` selects compiled modules by name, separated by commas; if neither `MODULES` nor `modules` in `wisp.json` is set, modules enabled by default are loaded (none in the bundled binary).
 
 Players can run `/help`, `/list` and `/msg`. Operators can also use commands such as `/say`, `/kick` and `/stop`. RCON is off unless `RCON_PASSWORD` is set; its sessions have operator permissions, so keep the RCON port off the public Internet.
 
@@ -51,14 +51,13 @@ Put a `wisp.json` in the working directory, or pass `--config <file>`. The file 
   "port": 25565,
   "motd": "A Minecraft Server",
   "modules": {
-    "spleef": {},
     "worldsave": { "dir": "world", "interval": 6000 },
     "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true }
   }
 }
 ```
 
-A `modules` table with `{}` runs no modules; leaving `modules` out loads the default modules unless `MODULES` is set. Keys use the camelCase forms of the environment variables (`maxPlayers`, `viewDistance`, `onlineMode`, `whitelist`, `ops`, `rconPort`, `rconPassword`, `logDir`, and so on).
+A `modules` table with `{}` runs no modules; leaving `modules` out loads default-enabled modules unless `MODULES` is set (the bundled binary has none). Keys use the camelCase forms of the environment variables (`maxPlayers`, `viewDistance`, `onlineMode`, `whitelist`, `ops`, `rconPort`, `rconPassword`, `logDir`, and so on).
 
 The `wisp` binary is also the module and build CLI:
 
@@ -66,7 +65,7 @@ The `wisp` binary is also the module and build CLI:
 wisp module list                  # registered modules and whether they are enabled
 wisp module info blockupdate      # description, version and settings
 wisp module enable blockupdate    # edit wisp.json
-wisp module disable spleef
+wisp module disable worldsave
 wisp module add example.com/mymod # record an external Go module
 wisp module remove example.com/mymod
 wisp build -o wisp-server         # rebuild with the bundled and external modules
@@ -74,7 +73,6 @@ wisp build -o wisp-server         # rebuild with the bundled and external module
 
 Bundled modules:
 
-- **`spleef`** (default): the example game.
 - **`worldsave`**: saves blocks, signs, spawn and time to `world/world.json.gz`, loads it at startup, saves periodically (`interval`, default 6000 ticks), on `/save-all` and on stop. `/save-off` pauses automatic saves and `/save-on` resumes them; stopping still saves.
 - **`blockupdate`**: water and lava flow up to 7 and 3 blocks, sand and gravel fall, wheat, carrots, potatoes, beetroots, nether wart, cocoa, sweet berries and sugar cane grow, and basic redstone works (wire, torches, levers, buttons, lamps). It also lets players place and break blocks while enabled. This is a simplified model, not vanilla parity: fluids only flow into air, and pistons, comparators, repeaters and other redstone parts are not implemented.
 
@@ -113,7 +111,7 @@ Stop the bundled server first, then run this command. Join at `localhost:25565`;
 MODULES=pad go run ./cmd/wisp-pad
 ```
 
-Save the following as `cmd/wisp-pad/main_test.go`. The test runs the module initializer without a listener or Minecraft client. [Spleef’s tests](games/spleef/spleef_test.go) also show how to simulate digging and movement.
+Save the following as `cmd/wisp-pad/main_test.go`. The test runs the module initializer without a listener or Minecraft client. Tests in `server/` also show how to simulate blocks, digging and movement.
 
 ```go
 package main

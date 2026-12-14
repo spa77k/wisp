@@ -12,7 +12,6 @@ import (
 )
 
 var officialImports = []string{
-	"github.com/spa77k/wisp/games/spleef",
 	"github.com/spa77k/wisp/modules/worldsave",
 	"github.com/spa77k/wisp/modules/blockupdate",
 }

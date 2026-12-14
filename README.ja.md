@@ -2,13 +2,13 @@
 
 [English](README.md) | **日本語** | [한국어](README.ko.md) | [简体中文](README.zh-CN.md)
 
-wispは、Goで作ったミニゲームをMinecraft: Java Editionで動かすサーバーです。接続やプレイヤー、チャンク、チャット、コマンドはwispが扱うので、ゲームのルールから書き始められます。同梱のSpleefはそのまま動かせます。
+wispは、Goで作ったミニゲームをMinecraft: Java Editionで動かすサーバーです。接続やプレイヤー、チャンク、チャット、コマンドはwispが扱うので、ゲームのルールから書き始められます。
 
 ## wispが向いている用途
 
 毎回まっさらなワールドで始められるミニゲームやイベントに向いています。同梱の `worldsave` と `blockupdate` モジュールを使えば、簡易な水・溶岩、落下ブロック、作物、レッドストーン付きの小さな永続ワールドにもできます。遊びのルールはGoのモジュールとしてサーバーに組み込みます。Paperのプラグインを使いたいときは、別のサーバーを選んでください。
 
-## Spleefを起動して遊べるか確かめる
+## 起動して動くか確かめる
 
 Minecraft: Java Edition **26.2、26.3、26.4**のいずれかを用意し、リポジトリのルートで実行します。Dockerなら手元にGoは不要です。ソースから直接起動するときはGo 1.27以降を使います。
 
@@ -26,7 +26,7 @@ docker logs wisp
 go run ./cmd/wisp
 ```
 
-ログに`Listening on`と出たら、`localhost:25565`へ接続します。足元の雪を壊して落ちたあと、スポーン地点へ戻ればSpleefが動いています。止めるときはDockerなら`docker stop wisp`、GoならCtrl+Cです。Goで起動するとすべてのネットワークインターフェースで待ち受けます。端末内だけで遊ぶなら、上のDockerコマンドを使うか、ファイアウォールで外からの接続を制限してください。
+ログに`Listening on`と出たら、`localhost:25565`へ接続します。同梱版はモジュールが無効の状態で始まるため、モジュールを有効にするか自分のゲームを追加するまでワールドは空です。同梱モジュールを試すには`MODULES=worldsave,blockupdate go run ./cmd/wisp`で起動します（Dockerでは`-e MODULES=worldsave,blockupdate`、ワールドを残すなら`-v wisp-world:/data/world`も付ける）。止めるときはDockerなら`docker stop wisp`、GoならCtrl+Cです。Goで起動するとすべてのネットワークインターフェースで待ち受けます。端末内だけで遊ぶなら、上のDockerコマンドを使うか、ファイアウォールで外からの接続を制限してください。
 
 ## 接続できる人と再起動後に残る設定
 
@@ -36,7 +36,7 @@ go run ./cmd/wisp
 
 ## 最初に使う設定とコマンド
 
-設定は`wisp.json`と環境変数から読み込みます（環境変数が優先）。`SERVER_PORT`は標準で`25565`、`MAX_PLAYERS`は`20`です。`MODULES`には組み込んだモジュール名をカンマ区切りで指定します。`MODULES`も`wisp.json`の`modules`も無い場合は既定のモジュール（同梱版では`spleef`）を読み込みます。
+設定は`wisp.json`と環境変数から読み込みます（環境変数が優先）。`SERVER_PORT`は標準で`25565`、`MAX_PLAYERS`は`20`です。`MODULES`には組み込んだモジュール名をカンマ区切りで指定します。`MODULES`も`wisp.json`の`modules`も無い場合は既定で有効なモジュールを読み込みます（同梱版には無し）。
 
 プレイヤーは`/help`、`/list`、`/msg`などを使えます。OPは`/say`、`/kick`、`/stop`なども実行できます。遠隔からコマンドを実行するRCONは`RCON_PASSWORD`を設定するまで無効です。RCON経由ではOP権限で操作できるので、ポートをインターネットへ公開しないでください。
 
@@ -51,14 +51,13 @@ go run ./cmd/wisp
   "port": 25565,
   "motd": "A Minecraft Server",
   "modules": {
-    "spleef": {},
     "worldsave": { "dir": "world", "interval": 6000 },
     "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true }
   }
 }
 ```
 
-`modules`を`{}`にするとモジュール無しで起動します。`modules`を書かなければ、`MODULES`が無い限り既定のモジュールを読み込みます。キーは環境変数のキャメルケース版です（`maxPlayers`、`viewDistance`、`onlineMode`、`whitelist`、`ops`、`rconPort`、`rconPassword`、`logDir`など）。
+`modules`を`{}`にするとモジュール無しで起動します。`modules`を書かなければ、`MODULES`が無い限り既定で有効なモジュールを読み込みます（同梱版には無し）。キーは環境変数のキャメルケース版です（`maxPlayers`、`viewDistance`、`onlineMode`、`whitelist`、`ops`、`rconPort`、`rconPassword`、`logDir`など）。
 
 `wisp`はモジュールとビルドのCLIも兼ねます。
 
@@ -66,7 +65,7 @@ go run ./cmd/wisp
 wisp module list                  # 登録済みモジュールと有効かどうか
 wisp module info blockupdate      # 説明・版・設定項目
 wisp module enable blockupdate    # wisp.jsonを書き換える
-wisp module disable spleef
+wisp module disable worldsave
 wisp module add example.com/mymod # 外部Goモジュールを記録する
 wisp module remove example.com/mymod
 wisp build -o wisp-server         # 同梱＋外部モジュールで作り直す
@@ -74,7 +73,6 @@ wisp build -o wisp-server         # 同梱＋外部モジュールで作り直�
 
 同梱モジュール：
 
-- **`spleef`**（既定）：サンプルのゲーム。
 - **`worldsave`**：ブロック・看板・スポーン地点・時刻を`world/world.json.gz`に保存し、起動時に読み込む。`interval`（既定6000ティック）ごと、`/save-all`、停止時に保存する。`/save-off`で自動保存を止め、`/save-on`で再開する（停止時は保存する）。
 - **`blockupdate`**：水と溶岩が最大7/3ブロック流れ、砂と砂利が落ち、小麦・ニンジン・ジャガイモ・ビートルート・ネザーウォート・カカオ・スイートベリー・サトウキビが育ち、基本レッドストーン（ワイヤー・トーチ・レバー・ボタン・ランプ）が動く。有効な間はプレイヤーのブロック設置・破壊もできる。バニラの完全な再現ではなく簡易版で、流体は空気にしか流れず、ピストン・コンパレーター・リピーターなどは無い。
 
@@ -113,7 +111,7 @@ func main() { launcher.Main() }
 MODULES=pad go run ./cmd/wisp-pad
 ```
 
-次のコードは`cmd/wisp-pad/main_test.go`に置きます。ポートを開かず、Minecraftのクライアントを起動せずに初期化を確認できます。[Spleefのテスト](games/spleef/spleef_test.go)には、ブロックを掘る操作や移動を確かめる例もあります。
+次のコードは`cmd/wisp-pad/main_test.go`に置きます。ポートを開かず、Minecraftのクライアントを起動せずに初期化を確認できます。`server/`のテストには、ブロックや予約ティック、掘る操作・移動を確かめる例もあります。
 
 ```go
 package main

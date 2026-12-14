@@ -4,7 +4,7 @@
 
 ## Earlier benchmark
 
-The original README recorded an 8.3 MB binary, a 14.7 MB `scratch` image, 9 MB idle RSS and roughly 40 ms to listen. Those measurements used an Apple M4 (macOS, arm64), the bundled Spleef module, offline mode and no players. RSS was checked after 10 seconds; startup was the median of five runs. These are historical measurements, not requirements or current benchmarks.
+The original README recorded an 8.3 MB binary, a 14.7 MB `scratch` image, 9 MB idle RSS and roughly 40 ms to listen. Those measurements used an Apple M4 (macOS, arm64) with the Spleef example module then bundled, offline mode and no players. RSS was checked after 10 seconds; startup was the median of five runs. These are historical measurements, not requirements or current benchmarks.
 
 ## Configuration
 
@@ -26,12 +26,12 @@ Settings are read from `wisp.json` in the working directory (or the file passed 
 | `RCON_PORT` | `25575` | RCON port |
 | `RCON_PASSWORD` | (empty) | RCON is off while this is empty |
 | `LOG_DIR` | `logs` | Log directory (`/data/logs` in the Docker image) |
-| `MODULES` | `spleef` | Comma-separated modules to load |
+| `MODULES` | (none) | Comma-separated modules to load. When unset, modules enabled by default are loaded (none in the bundled binary) |
 | `TZ` | (system) | Time zone for log timestamps. Time zone data is built in |
 
 Operators can always join, even when they are not on the whitelist.
 
-In `wisp.json`, `modules` maps module names to their settings. When `modules` is present, only those modules run (`{}` runs none); when it is absent, `MODULES` or the default-enabled modules (`spleef` in the bundled binary) are used. Settings are validated when the server starts: an unknown module, unknown setting or wrong value type stops startup with an error.
+In `wisp.json`, `modules` maps module names to their settings. When `modules` is present, only those modules run (`{}` runs none); when it is absent, `MODULES` or the default-enabled modules (none in the bundled binary) are used. Settings are validated when the server starts: an unknown module, unknown setting or wrong value type stops startup with an error.
 
 ## Modules, wisp.json and the CLI
 
@@ -39,7 +39,6 @@ In `wisp.json`, `modules` maps module names to their settings. When `modules` is
 {
   "port": 25565,
   "modules": {
-    "spleef": {},
     "worldsave": { "dir": "world", "interval": 6000 },
     "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true }
   }
@@ -50,7 +49,6 @@ Bundled modules:
 
 | Module | Settings (default) | Notes |
 | --- | --- | --- |
-| `spleef` | none | Example game; enabled by default |
 | `worldsave` | `dir` (`world`), `interval` (6000) | Saves blocks, signs, spawn and time to `<dir>/world.json.gz`. Loads at startup; saves every `interval` ticks while automatic saving is on, on `/save-all` and on stop. `interval` `0` turns periodic saving off |
 | `blockupdate` | `water`, `lava`, `gravity`, `crops`, `redstone` (all `true`) | Water/lava flow up to 7/3 blocks and dry up without a source; sand and gravel fall; wheat, carrots, potatoes, beetroots, nether wart, cocoa, sweet berries and sugar cane grow; wire, torches, levers, buttons and lamps work. Players can place and break blocks while this module is loaded. Simplified: fluids flow only into air, crops ignore light, and there are no pistons, comparators, repeaters or other components |
 
