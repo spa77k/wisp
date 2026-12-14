@@ -1,0 +1,127 @@
+# wisp technical reference
+
+[README](../README.md) · [日本語](reference.ja.md)
+
+## Earlier benchmark
+
+The original README recorded an 8.3 MB binary, a 14.7 MB `scratch` image, 9 MB idle RSS and roughly 40 ms to listen. Those measurements used an Apple M4 (macOS, arm64), the bundled Spleef module, offline mode and no players. RSS was checked after 10 seconds; startup was the median of five runs. These are historical measurements, not requirements or current benchmarks.
+
+## Configuration
+
+Settings are read from environment variables.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SERVER_PORT` | `25565` | Game port |
+| `MOTD` | `A Minecraft Server` | Description in the server list |
+| `MAX_PLAYERS` | `20` | Players allowed online at once |
+| `MAX_CONNECTIONS` | `MAX_PLAYERS` + 50 | Open connections, including server list pings and logins in progress |
+| `LOGIN_THROTTLE_MS` | `1000` | Minimum time between logins from one IP. `0` turns it off. Not used behind Velocity |
+| `ONLINE_MODE` | `true` | `false` turns off Mojang authentication |
+| `SESSION_SERVER` | Mojang's | Session server used in online mode |
+| `VELOCITY_FORWARDING_SECRET` | (empty) | When set, only players forwarded by Velocity can join |
+| `VIEW_DISTANCE` | `8` | In chunks, at most 32 |
+| `WHITELIST` | (empty) | Comma-separated names or UUIDs. When set, the whitelist is on from the start |
+| `OPS` | (empty) | Comma-separated names or UUIDs of operators |
+| `RCON_PORT` | `25575` | RCON port |
+| `RCON_PASSWORD` | (empty) | RCON is off while this is empty |
+| `LOG_DIR` | `logs` | Log directory (`/data/logs` in the Docker image) |
+| `MODULES` | `spleef` | Comma-separated modules to load |
+| `TZ` | (system) | Time zone for log timestamps. Time zone data is built in |
+
+Operators can always join, even when they are not on the whitelist.
+
+## Commands
+
+| Command | Who | Notes |
+| --- | --- | --- |
+| `help`, `?` | everyone | Lists the commands the sender may use |
+| `list` | everyone | `There are N of a max of M players online: ...` |
+| `msg`, `tell`, `w` `<player> <message>` | everyone | Private message |
+| `say <message>` | operators | Broadcasts `[sender] message` |
+| `tellraw <targets> <json>` | operators | Sends a JSON text component |
+| `kick <targets> [reason]` | operators | |
+| `gamemode <mode> [targets]` | operators | `survival`, `creative`, `adventure`, `spectator` or `0`-`3` |
+| `tp`, `teleport` | operators | `<x> <y> <z>`, `<player>`, `<targets> <x> <y> <z>` or `<targets> <player>`. `~` means relative |
+| `whitelist on\|off\|list` | operators | |
+| `tps` | operators | 1, 5 and 15 minute averages, measured like Paper |
+| `save-all [flush]`, `save-on`, `save-off` | operators | Reply like vanilla; nothing is written to disk |
+| `stop` | operators | Stops the server |
+
+Targets are a player name, `@a` (everyone), or `@s`/`@p` (the sender). The `minecraft:` prefix is accepted, as in `minecraft:kick @a`. The console and RCON count as operators.
+
+## RCON
+
+Set `RCON_PASSWORD` to turn RCON on. Commands sent over RCON run as an operator named `Rcon`, and replies come back as plain English text.
+
+The Docker image includes `rcon-cli`. It reads `RCON_HOST` (default `localhost`), `RCON_PORT` and `RCON_PASSWORD`, or the flags `--host`, `--port` and `--password`. With arguments it runs one command; without them it reads commands from stdin.
+
+Set a password in your local `RCON_PASSWORD` environment variable before running the example. The game port is loopback-only and the RCON port is not published.
+
+```sh
+docker run -d --name wisp -p 127.0.0.1:25565:25565 -e RCON_PASSWORD wisp
+docker exec wisp rcon-cli list
+# There are 0 of a max of 20 players online:
+```
+
+## Behind Velocity
+
+1. In `velocity.toml`, set `player-info-forwarding-mode = "modern"`.
+2. Start the server with `VELOCITY_FORWARDING_SECRET` set to the same secret as Velocity's forwarding secret.
+3. Add the server to `[servers]` in `velocity.toml`.
+
+Players who connect to the server directly are refused with "This server requires you to connect with Velocity." Velocity verifies accounts, and the server uses the profile and IP address that Velocity forwards.
+
+### Protocol translation and Bedrock
+
+For Java versions outside wisp's supported range, use a compatible protocol translator on Velocity and verify the exact client/proxy versions you plan to use. For Bedrock, consult the Geyser and Floodgate compatibility documentation. The repository does not document a real Bedrock client test.
+
+## Development
+
+```sh
+go test ./...
+```
+
+The packet ids (`server/packets_gen.go`) and the block tables are generated from the vanilla
+data generator's reports (`generated/reports/packets.json` and `blocks.json`) of 26.2, 26.3 and 26.4:
+
+```sh
+node tools/genpackets.js <refs dir>       # server/packets_gen.go
+node tools/genids.js <refs dir>           # server/ids_<version>.txt.gz (static registry ids)
+node tools/genblocks.js <26.4 blocks.json>  # server/blocks.tsv
+node tools/genblockmaps.js <26.4 blocks.json> <26.2 blocks.json> <26.3 blocks.json>
+node tools/genitemmeta.js <item.json>       # server/itemstack.tsv (items that do not stack to 64)
+```
+
+`server/blocklight.bin` (the light each block state gives off and how much it dims light) is
+written by `tools/genlight/GenLight.java`, which loads the 26.4 server jar unpacked from the
+bundler (`META-INF/versions/26.4/server-26.4.jar` and the jars under `META-INF/libraries`).
+Run it in the directory the bundler was unpacked to:
+
+```sh
+java -cp "META-INF/versions/26.4/server-26.4.jar:$(find META-INF/libraries -name '*.jar' | tr '\n' :)" <repo>/tools/genlight/GenLight.java <repo>/server/blocklight.bin
+```
+
+`server/itemstack.tsv` comes from the item data Minestom uses, which its generator reads from
+the vanilla server: `net/minestom/data/item.json` in the `net.minestom:data` jar of the matching
+version (26.4-rv1 for 26.4).
+
+The registry data (`server/registry_26.*_full.bin` and `_names.bin`) is captured from each
+vanilla server by `tools/captureregistry`, once answering the known packs request with
+`minecraft:core` and once with nothing:
+
+```sh
+go run ./tools/captureregistry -addr 127.0.0.1:25565 -version 26.4 -protocol 778 -known
+go run ./tools/captureregistry -addr 127.0.0.1:25565 -version 26.4 -protocol 778 -known=false
+```
+
+`check/viaproxy.js` runs the mineflayer checks through ViaProxy for 26.2 and 26.3 (ViaProxy
+does not know 26.4 yet; `go test ./...` covers its login and packets).
+`check/inventory/viaproxy.js` does the same for items and menus, using the check module in
+`check/inventorycheck` (start the server with
+`go run ./check/inventorycheck/cmd/wisp-inventory-check` and `SERVER_PORT=25584`).
+
+`check/entity/viaproxy.js` does the same for entities: it starts `go run ./check/entity` first
+(another port is fine, `SERVER_PORT=25583 go run ./check/entity`) and looks at the armor stand,
+dropped item, display and interaction entities, a TNT explosion, an ender pearl hitting a wall,
+attacks and right clicks on entities, and a hidden player.
