@@ -102,6 +102,7 @@ func (s *Server) step(now time.Time) {
 	}
 	s.world.tickEntities()
 	s.runTasks()
+	s.world.tickBlockTicks()
 	for _, m := range s.modules {
 		if h, ok := m.(TickHandler); ok {
 			h.OnTick(s.tick)
@@ -210,6 +211,7 @@ func (s *Server) join(p *Player) {
 	c.send(v.gameModeChangePacket(p.mode))
 	p.sendInventory()
 	p.sendHeldSlot()
+	p.sendTime(s.world.timeOfDay, s.world.timeAdvance)
 	s.world.sendInitialChunks(p)
 
 	// the newcomer learns about everyone else

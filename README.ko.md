@@ -6,7 +6,7 @@ wisp는 Go로 작성한 미니게임을 실행하는 Minecraft: Java Edition 서
 
 ## 어떤 서버에 적합한가요?
 
-매번 처음 상태에서 시작해도 되는 미니게임이나 이벤트를 운영할 때 적합합니다. 규칙을 Go 모듈로 작성해서 서버에 포함합니다. 월드를 재시작 이후에도 유지하거나 Paper 플러그인을 쓰려면 다른 서버를 선택하세요.
+매번 처음 상태에서 시작해도 되는 미니게임이나 이벤트를 운영할 때 적합합니다. 함께 제공되는 `worldsave`, `blockupdate` 모듈을 켜면 간단한 물·용암, 떨어지는 블록, 작물, 레드스톤이 있는 작은 영구 월드로도 쓸 수 있습니다. 규칙을 Go 모듈로 작성해서 서버에 포함합니다. Paper 플러그인을 쓰려면 다른 서버를 선택하세요.
 
 ## 스플리프를 실행하고 확인하기
 
@@ -32,15 +32,53 @@ go run ./cmd/wisp
 
 - **직접 접속:** 기본값인 `ONLINE_MODE=true`에서 Mojang 계정을 인증합니다. `ONLINE_MODE=false`는 이름을 인증하지 않으므로 격리된 테스트에만 사용하세요.
 - **Velocity 경유:** modern forwarding을 사용하고 양쪽에 같은 비밀 키를 설정합니다. `VELOCITY_FORWARDING_SECRET`을 설정하면 서버가 직접 접속을 거부합니다.
-- **재시작:** 월드와 실행 중 바뀐 허용 목록·관리자 목록은 저장되지 않습니다. `save-all`은 호환성을 위한 응답만 반환하고 월드 파일을 쓰지 않습니다. 매번 같은 목록을 쓸 때는 시작 전에 `WHITELIST`와 `OPS`를 지정하세요.
+- **재시작:** 저장 모듈이 없으면 월드와 실행 중 바뀐 허용 목록·관리자 목록은 저장되지 않습니다. `worldsave`를 켜면 블록·표지판·스폰 위치·시간이 `world/world.json.gz`에 저장되고 시작할 때 읽어 들입니다. `save-all`로 저장합니다. 매번 같은 목록을 쓸 때는 시작 전(또는 `wisp.json`)에 `WHITELIST`와 `OPS`를 지정하세요.
 
 ## 자주 사용하는 설정과 명령어
 
-환경 변수는 서버를 실행하기 전에 설정합니다. `SERVER_PORT`의 기본값은 `25565`, `MAX_PLAYERS`는 `20`입니다. `MODULES`에는 서버에 포함한 모듈 이름을 쉼표로 구분해 지정합니다. 비워 두면 등록된 모듈을 모두 불러옵니다(기본 실행 파일에서는 스플리프).
+설정은 `wisp.json`과 환경 변수에서 읽으며 환경 변수가 우선입니다. `SERVER_PORT`의 기본값은 `25565`, `MAX_PLAYERS`는 `20`입니다. `MODULES`에는 서버에 포함한 모듈 이름을 쉼표로 구분해 지정합니다. `MODULES`와 `wisp.json`의 `modules`가 모두 없으면 기본 모듈(기본 실행 파일에서는 `spleef`)을 불러옵니다.
 
 플레이어는 `/help`, `/list`, `/msg`를 사용할 수 있습니다. 관리자는 `/say`, `/kick`, `/stop`도 쓸 수 있습니다. 원격 명령 기능인 RCON은 `RCON_PASSWORD`를 지정할 때만 켜집니다. RCON은 관리자 권한으로 실행되므로 포트를 공개 인터넷에 노출하지 마세요.
 
 [전체 설정과 명령어, RCON 및 Velocity 설정(영어)](docs/reference.en.md)
+
+## 모듈, wisp.json, CLI
+
+작업 디렉터리에 `wisp.json`을 두거나 `--config <파일>`로 지정합니다. 파일은 선택이며 적은 값은 환경 변수로 덮어쓸 수 있습니다. 바꿀 키만 적습니다.
+
+```json
+{
+  "port": 25565,
+  "motd": "A Minecraft Server",
+  "modules": {
+    "spleef": {},
+    "worldsave": { "dir": "world", "interval": 6000 },
+    "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true }
+  }
+}
+```
+
+`modules`를 `{}`로 하면 모듈 없이 실행합니다. `modules`를 적지 않으면 `MODULES`가 없는 한 기본 모듈을 불러옵니다. 키는 환경 변수의 카멜 케이스 형태입니다(`maxPlayers`, `viewDistance`, `onlineMode`, `whitelist`, `ops`, `rconPort`, `rconPassword`, `logDir` 등).
+
+`wisp`는 모듈과 빌드 CLI도 겸합니다.
+
+```sh
+wisp module list                  # 등록된 모듈과 활성화 여부
+wisp module info blockupdate      # 설명·버전·설정 항목
+wisp module enable blockupdate    # wisp.json 수정
+wisp module disable spleef
+wisp module add example.com/mymod # 외부 Go 모듈 기록
+wisp module remove example.com/mymod
+wisp build -o wisp-server         # 기본 포함·외부 모듈로 다시 빌드
+```
+
+함께 제공되는 모듈:
+
+- **`spleef`**(기본): 예제 게임.
+- **`worldsave`**: 블록·표지판·스폰 위치·시간을 `world/world.json.gz`에 저장하고 시작할 때 읽습니다. `interval`(기본 6000틱)마다, `/save-all`, 종료 시 저장합니다. `/save-off`는 자동 저장을 멈추고 `/save-on`은 다시 켜며 종료 시에는 저장합니다.
+- **`blockupdate`**: 물과 용암이 최대 7/3블록 흐르고, 모래와 자갈이 떨어지고, 밀·당근·감자·비트·네더 사마귀·카카오·스위트 베리·사탕수수가 자라며, 기본 레드스톤(와이어·횃불·레버·버튼·램프)이 동작합니다. 켜져 있는 동안 플레이어의 블록 설치·파괴도 가능합니다. 바닐라를 완전히 재현한 것이 아닌 간단한 모델로, 유체는 공기에만 흐르고 피스톤·비교기·중계기 등은 없습니다.
+
+함께 제공하지 않는 모듈은 Go 모듈입니다. `wisp module add <import path>`로 `wisp.json`에 경로를 기록하고 Go 모듈이 있는 디렉터리(wisp 저장소 체크아웃 등)에서 `wisp build`를 실행하면 기본 모듈과 함께 새 실행 파일에 포함됩니다. 그다음 등록된 이름으로 `wisp module enable <이름>`을 실행합니다. 실행 중 동적 로딩은 없으며 Go 플러그인이나 WASM을 읽지 않습니다. Docker에서 월드를 유지하려면 `-v wisp-world:/data/world`처럼 볼륨을 붙이세요.
 
 ## 첫 Go 모듈을 서버에 포함하기
 

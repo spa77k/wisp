@@ -90,11 +90,18 @@ func (w *World) EntitiesNear(x, y, z, radius float64) []*Entity {
 	return out
 }
 
-// SetTime sets the time of day for everyone (see Player.SetTime).
+// SetTime sets the world's time of day and sends it to everyone online (see Player.SetTime).
 func (w *World) SetTime(timeOfDay int64, advance bool) {
+	w.timeOfDay = timeOfDay
+	w.timeAdvance = advance
 	for _, p := range w.s.players {
 		p.SetTime(timeOfDay, advance)
 	}
+}
+
+// Time returns the world's time of day and whether it advances, as set by SetTime.
+func (w *World) Time() (timeOfDay int64, advance bool) {
+	return w.timeOfDay, w.timeAdvance
 }
 
 // RayTraceBlock follows a ray (origin, unit direction) through the world and returns the first

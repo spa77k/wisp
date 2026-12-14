@@ -3,6 +3,7 @@ WORKDIR /src
 COPY go.mod ./
 COPY server ./server
 COPY games ./games
+COPY modules ./modules
 COPY cmd ./cmd
 COPY launcher ./launcher
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/wisp ./cmd/wisp \

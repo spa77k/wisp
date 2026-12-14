@@ -284,6 +284,18 @@ func cmdTPS(c *CommandContext) error {
 
 func cmdSaveAll(c *CommandContext) error {
 	c.Reply(Translate("commands.save.saving"))
+	flush := len(c.Args) > 0 && c.Args[0] == "flush"
+	var err error
+	for _, m := range c.Server.modules {
+		if h, ok := m.(SaveHandler); ok {
+			if e := h.OnSave(flush); e != nil {
+				err = e
+			}
+		}
+	}
+	if err != nil {
+		return Fail(Text("Could not save: " + err.Error()))
+	}
 	c.Reply(Translate("commands.save.success"))
 	return nil
 }

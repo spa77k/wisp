@@ -6,7 +6,7 @@ wisp is a Minecraft: Java Edition server for minigames you write in Go. It handl
 
 ## When to use wisp
 
-Choose wisp for a custom arena or event that can start from a fresh world each time. You compile its rules into the server as a Go module. If you want to keep a survival world across restarts or load Paper plugins, use a different server.
+Choose wisp for a custom arena or event that can start from a fresh world each time, or enable the bundled `worldsave` and `blockupdate` modules for a small persistent world with simple fluids, falling blocks, crops and redstone. You compile its rules into the server as a Go module. If you need Paper plugins, use a different server.
 
 ## Run Spleef and verify it works
 
@@ -32,15 +32,53 @@ Wait for `Listening on` in the logs, then connect to `localhost:25565`. Break th
 
 - **Direct connections:** leave `ONLINE_MODE=true` (the default) for Mojang account verification. `ONLINE_MODE=false` accepts unverified names; keep that for an isolated test.
 - **Behind Velocity:** use modern forwarding and set the same secret on both sides. Configuring `VELOCITY_FORWARDING_SECRET` rejects direct client connections.
-- **After restart:** the overworld, runtime whitelist and operator list are not saved. `save-all` responds for compatibility but writes no world data. Set `WHITELIST` and `OPS` at startup if you need the same lists on each run.
+- **After restart:** without a save module nothing is saved: the overworld, runtime whitelist and operator list are lost. With the `worldsave` module enabled, blocks, signs, spawn and time of day are saved to `world/world.json.gz` and loaded at startup; `save-all` writes the world. Set `WHITELIST` and `OPS` at startup (or in `wisp.json`) if you need the same lists on each run.
 
 ## Settings and commands to start with
 
-Set environment variables before startup. `SERVER_PORT` defaults to `25565` and `MAX_PLAYERS` to `20`. `MODULES` selects compiled modules by name, separated by commas; if unset, it loads every registered module (Spleef in the bundled executable).
+Settings come from `wisp.json` and environment variables (environment variables win). `SERVER_PORT` defaults to `25565` and `MAX_PLAYERS` to `20`. `MODULES` selects compiled modules by name, separated by commas; if neither `MODULES` nor `modules` in `wisp.json` is set, the default modules are loaded (`spleef` in the bundled executable).
 
 Players can run `/help`, `/list` and `/msg`. Operators can also use commands such as `/say`, `/kick` and `/stop`. RCON is off unless `RCON_PASSWORD` is set; its sessions have operator permissions, so keep the RCON port off the public Internet.
 
 [Full settings, commands, RCON and Velocity setup](docs/reference.en.md)
+
+## Modules, wisp.json and the CLI
+
+Put a `wisp.json` in the working directory, or pass `--config <file>`. The file is optional; environment variables override its values. Only write the keys you want to change:
+
+```json
+{
+  "port": 25565,
+  "motd": "A Minecraft Server",
+  "modules": {
+    "spleef": {},
+    "worldsave": { "dir": "world", "interval": 6000 },
+    "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true }
+  }
+}
+```
+
+A `modules` table with `{}` runs no modules; leaving `modules` out loads the default modules unless `MODULES` is set. Keys use the camelCase forms of the environment variables (`maxPlayers`, `viewDistance`, `onlineMode`, `whitelist`, `ops`, `rconPort`, `rconPassword`, `logDir`, and so on).
+
+The `wisp` binary is also the module and build CLI:
+
+```sh
+wisp module list                  # registered modules and whether they are enabled
+wisp module info blockupdate      # description, version and settings
+wisp module enable blockupdate    # edit wisp.json
+wisp module disable spleef
+wisp module add example.com/mymod # record an external Go module
+wisp module remove example.com/mymod
+wisp build -o wisp-server         # rebuild with the bundled and external modules
+```
+
+Bundled modules:
+
+- **`spleef`** (default): the example game.
+- **`worldsave`**: saves blocks, signs, spawn and time to `world/world.json.gz`, loads it at startup, saves periodically (`interval`, default 6000 ticks), on `/save-all` and on stop. `/save-off` pauses automatic saves and `/save-on` resumes them; stopping still saves.
+- **`blockupdate`**: water and lava flow up to 7 and 3 blocks, sand and gravel fall, wheat, carrots, potatoes, beetroots, nether wart, cocoa, sweet berries and sugar cane grow, and basic redstone works (wire, torches, levers, buttons, lamps). It also lets players place and break blocks while enabled. This is a simplified model, not vanilla parity: fluids only flow into air, and pistons, comparators, repeaters and other redstone parts are not implemented.
+
+Modules that are not bundled are Go modules. `wisp module add <import-path>` records the import path in `wisp.json`; run `wisp build` from a Go module directory (such as the wisp repository) to compile them with the bundled modules into a new binary, then enable the module by its registered name with `wisp module enable <name>`. Modules are compiled in; there is no runtime loading of Go plugins or WASM. For Docker, mount a volume to keep the saved world, for example `-v wisp-world:/data/world`.
 
 ## Compile your first Go module
 

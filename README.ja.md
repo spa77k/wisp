@@ -6,7 +6,7 @@ wispは、Goで作ったミニゲームをMinecraft: Java Editionで動かすサ
 
 ## wispが向いている用途
 
-毎回まっさらなワールドで始められるミニゲームやイベントに向いています。遊びのルールはGoのモジュールとしてサーバーに組み込みます。拠点を再起動後も残したいときや、Paperのプラグインを使いたいときは、別のサーバーを選んでください。
+毎回まっさらなワールドで始められるミニゲームやイベントに向いています。同梱の `worldsave` と `blockupdate` モジュールを使えば、簡易な水・溶岩、落下ブロック、作物、レッドストーン付きの小さな永続ワールドにもできます。遊びのルールはGoのモジュールとしてサーバーに組み込みます。Paperのプラグインを使いたいときは、別のサーバーを選んでください。
 
 ## Spleefを起動して遊べるか確かめる
 
@@ -32,15 +32,53 @@ go run ./cmd/wisp
 
 - **直接接続：** 初期設定の`ONLINE_MODE=true`ならMojangアカウントを認証します。`ONLINE_MODE=false`では名前の持ち主を確認しないため、外部から接続できない検証環境に限ります。
 - **Velocity経由：** modern forwardingを使い、両側のシークレットをそろえます。`VELOCITY_FORWARDING_SECRET`を設定したサーバーは直接接続を拒否します。
-- **再起動後：** ワールドと、動作中に変えたホワイトリスト・OP一覧は保存されません。`save-all`には互換性のために応答しますが、ワールドは書き出しません。同じ一覧を使うなら起動時に`WHITELIST`と`OPS`を指定します。
+- **再起動後：** 保存モジュールが無いと何も残りません。ワールドと、動作中に変えたホワイトリスト・OP一覧は保存されません。`worldsave`を有効にすると、ブロック・看板・スポーン地点・時刻が`world/world.json.gz`に保存され、起動時に読み込まれます。`save-all`で保存します。同じ一覧を使うなら起動時（または`wisp.json`）に`WHITELIST`と`OPS`を指定します。
 
 ## 最初に使う設定とコマンド
 
-設定は起動前に環境変数で指定します。`SERVER_PORT`は標準で`25565`、`MAX_PLAYERS`は`20`です。`MODULES`には組み込んだモジュール名をカンマ区切りで指定します。空なら登録済みの全モジュール（同梱版ではSpleef）を読み込みます。
+設定は`wisp.json`と環境変数から読み込みます（環境変数が優先）。`SERVER_PORT`は標準で`25565`、`MAX_PLAYERS`は`20`です。`MODULES`には組み込んだモジュール名をカンマ区切りで指定します。`MODULES`も`wisp.json`の`modules`も無い場合は既定のモジュール（同梱版では`spleef`）を読み込みます。
 
 プレイヤーは`/help`、`/list`、`/msg`などを使えます。OPは`/say`、`/kick`、`/stop`なども実行できます。遠隔からコマンドを実行するRCONは`RCON_PASSWORD`を設定するまで無効です。RCON経由ではOP権限で操作できるので、ポートをインターネットへ公開しないでください。
 
 [設定・コマンドの一覧とRCON、Velocityの手順](docs/reference.ja.md)
+
+## モジュール、wisp.json、CLI
+
+作業ディレクトリに`wisp.json`を置くか、`--config <ファイル>`で指定します。ファイルは任意で、書いた値は環境変数で上書きできます。変えたいキーだけを書きます。
+
+```json
+{
+  "port": 25565,
+  "motd": "A Minecraft Server",
+  "modules": {
+    "spleef": {},
+    "worldsave": { "dir": "world", "interval": 6000 },
+    "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true }
+  }
+}
+```
+
+`modules`を`{}`にするとモジュール無しで起動します。`modules`を書かなければ、`MODULES`が無い限り既定のモジュールを読み込みます。キーは環境変数のキャメルケース版です（`maxPlayers`、`viewDistance`、`onlineMode`、`whitelist`、`ops`、`rconPort`、`rconPassword`、`logDir`など）。
+
+`wisp`はモジュールとビルドのCLIも兼ねます。
+
+```sh
+wisp module list                  # 登録済みモジュールと有効かどうか
+wisp module info blockupdate      # 説明・版・設定項目
+wisp module enable blockupdate    # wisp.jsonを書き換える
+wisp module disable spleef
+wisp module add example.com/mymod # 外部Goモジュールを記録する
+wisp module remove example.com/mymod
+wisp build -o wisp-server         # 同梱＋外部モジュールで作り直す
+```
+
+同梱モジュール：
+
+- **`spleef`**（既定）：サンプルのゲーム。
+- **`worldsave`**：ブロック・看板・スポーン地点・時刻を`world/world.json.gz`に保存し、起動時に読み込む。`interval`（既定6000ティック）ごと、`/save-all`、停止時に保存する。`/save-off`で自動保存を止め、`/save-on`で再開する（停止時は保存する）。
+- **`blockupdate`**：水と溶岩が最大7/3ブロック流れ、砂と砂利が落ち、小麦・ニンジン・ジャガイモ・ビートルート・ネザーウォート・カカオ・スイートベリー・サトウキビが育ち、基本レッドストーン（ワイヤー・トーチ・レバー・ボタン・ランプ）が動く。有効な間はプレイヤーのブロック設置・破壊もできる。バニラの完全な再現ではなく簡易版で、流体は空気にしか流れず、ピストン・コンパレーター・リピーターなどは無い。
+
+同梱していないモジュールはGoのモジュールです。`wisp module add <import path>`で`wisp.json`にインポートパスを記録し、Goのモジュールがあるディレクトリ（wispリポジトリのチェックアウトなど）で`wisp build`を実行すると同梱モジュールと一緒に新しい実行ファイルへ組み込まれます。その後、登録された名前で`wisp module enable <名前>`します。実行時に動的ロードする仕組みはなく、GoプラグインやWASMは読み込みません。Dockerでワールドを残すには`-v wisp-world:/data/world`のようにボリュームを付けてください。
 
 ## Goで最初のモジュールを組み込む
 

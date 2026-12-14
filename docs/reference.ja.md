@@ -8,7 +8,7 @@
 
 ## 設定
 
-設定は環境変数で渡します。
+設定は作業ディレクトリの `wisp.json`（または `--config <ファイル>`、環境変数 `WISP_CONFIG`）から読み込み、環境変数で上書きします。ファイルは任意です。キーは下の変数のキャメルケース版です（`SERVER_PORT` は `port`、ほかに `motd`、`maxPlayers`、`maxConnections`、`loginThrottleMs`、`onlineMode`、`sessionServer`、`velocityForwardingSecret`、`viewDistance`、`whitelist`、`ops`、`rconPort`、`rconPassword`、`logDir`）。これに `modules` と `externalModules` が加わります。
 
 | 変数 | 既定値 | 意味 |
 | --- | --- | --- |
@@ -31,6 +31,44 @@
 
 OP はホワイトリストに載っていなくても、いつでも入れます。
 
+`wisp.json` の `modules` はモジュール名から設定への対応表です。`modules` があればそのモジュールだけを動かし（`{}` なら0個）、無ければ `MODULES`、それも無ければ既定で有効なモジュール（同梱版では `spleef`）を使います。設定は起動時に検査され、不明なモジュール名・設定名・型の違う値があるとエラーで止まります。
+
+## モジュール、wisp.json、CLI
+
+```json
+{
+  "port": 25565,
+  "modules": {
+    "spleef": {},
+    "worldsave": { "dir": "world", "interval": 6000 },
+    "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true }
+  }
+}
+```
+
+同梱モジュール：
+
+| モジュール | 設定（既定値） | 補足 |
+| --- | --- | --- |
+| `spleef` | なし | サンプルのゲーム。既定で有効 |
+| `worldsave` | `dir`（`world`）、`interval`（6000） | ブロック・看板・スポーン地点・時刻を `<dir>/world.json.gz` に保存。起動時に読み込み、自動保存がオンの間は `interval` ティックごと、`/save-all`、停止時に保存する。`interval` が `0` なら定期保存をしない |
+| `blockupdate` | `water`・`lava`・`gravity`・`crops`・`redstone`（すべて `true`） | 水と溶岩が最大7/3ブロック流れ、供給が無くなると乾く。砂と砂利が落ちる。小麦・ニンジン・ジャガイモ・ビートルート・ネザーウォート・カカオ・スイートベリー・サトウキビが育つ。ワイヤー・トーチ・レバー・ボタン・ランプが動く。このモジュールがある間はプレイヤーがブロックを設置・破壊できる。簡易版で、流体は空気にしか流れず、作物は光を無視し、ピストン・コンパレーター・リピーターなどは無い |
+
+`wisp` はCLIも兼ねます。
+
+```sh
+wisp [--config wisp.json] run                 # 省略時のコマンド
+wisp module list                              # 登録済みモジュールと状態
+wisp module info <名前>                       # 版・説明・設定項目
+wisp module enable <名前>                     # wisp.jsonで有効化（既定モジュールは残す）
+wisp module disable <名前>                    # wisp.jsonで無効化
+wisp module add <名前|import path>            # 同梱名なら有効化、パスなら外部モジュールを追加
+wisp module remove <名前|import path>         # モジュールを無効化、または外部パスを削除
+wisp build [-o 出力]                          # 既定の出力は wisp-server
+```
+
+外部モジュールはGoのモジュールです。`wisp module add <import path>` で `wisp.json` の `externalModules` に記録します。Goのモジュールがあるディレクトリ（wispリポジトリのチェックアウトなど）で `wisp build` を実行すると、`go get` で取得し、`github.com/spa77k/wisp/launcher`・同梱モジュール・外部パッケージを import する `main` を生成して `go build` します。できたモジュールは登録名で有効化します。モジュールは実行ファイルに組み込まれ、実行時に Go プラグイン・スクリプト・WASM を読み込む仕組みはありません。
+
 ## コマンド
 
 | コマンド | 使える人 | 補足 |
@@ -45,7 +83,7 @@ OP はホワイトリストに載っていなくても、いつでも入れま�
 | `tp`、`teleport` | OP | `<x> <y> <z>`、`<player>`、`<targets> <x> <y> <z>`、`<targets> <player>`。`~` は相対座標 |
 | `whitelist on\|off\|list` | OP | |
 | `tps` | OP | 1分・5分・15分の平均。Paper と同じ方法で測ります |
-| `save-all [flush]`、`save-on`、`save-off` | OP | 返答はバニラと同じですが、ディスクには何も書きません |
+| `save-all [flush]`、`save-on`、`save-off` | OP | 返答はバニラと同じ。`save-all` は保存モジュールの `OnSave` を呼び（`flush` はディスクへの書き出しを要求）、`save-on`/`save-off` は自動保存を切り替える。保存モジュールが無ければ何も書かない |
 | `stop` | OP | サーバーを止めます |
 
 対象（targets）には、プレイヤー名、`@a`（全員）、`@s`・`@p`（送った人）を指定できます。`minecraft:kick @a` のように `minecraft:` を付けても動きます。コンソールと RCON は OP として扱います。
@@ -75,6 +113,23 @@ docker exec wisp rcon-cli list
 ### Java版のバージョン変換と統合版
 
 wispの対応範囲外のJava版は、Velocity側でバージョン変換が必要です。使うクライアントとプロキシの組み合わせで対応状況を確かめてください。統合版はGeyserとFloodgateの対応情報を確認します。このリポジトリには実機の統合版クライアントで接続を確かめた記録はありません。
+
+## モジュールを書く
+
+モジュールは `server.RegisterModule` で登録します。`wisp module info` と `wisp.json` のために説明や設定項目も持たせるなら `server.RegisterModuleInfo` を使います。
+
+```go
+func init() {
+	server.RegisterModuleInfo(server.ModuleInfo{
+		Name: "mymod", Version: "1.0.0", Description: "何かをする",
+		Settings: []server.SettingInfo{{Name: "radius", Default: 8, Description: "効果の範囲"}},
+	}, func(st server.Settings) (server.Module, error) {
+		return New(st.Int("radius", 8)), nil
+	})
+}
+```
+
+ランチャーは `wisp.json` の設定を `server.Settings` として渡し、モジュールを作る前に不明なキーや型の違う値を拒否します。`server/module.go` と `server/events.go` のハンドラのほかに、`BlockChangeHandler`（どのブロック変更の後にも呼ばれる `OnBlockChange`）、`BlockTickHandler`（`World.ScheduleBlockTick` で予約したティックの `OnBlockTick`）、`WorldRestoreHandler`（`World.Restore` の後の `OnWorldRestore`）、`SaveHandler`（`/save-all` から呼ばれる `OnSave`）を実装できます。`World.Snapshot` と `World.Restore` はブロック・看板・スポーン地点・時刻を `server.WorldSnapshot` として出し入れします。`Server.TickCount` は現在のティック番号、`Server.AutoSave` は `/save-on` が有効かどうかを返します。どれもゲームループ上で動くので、ブロック変更ハンドラでは同じブロックを同期的に変えず、ブロックティックを予約します。
 
 ## 開発
 

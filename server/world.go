@@ -220,10 +220,14 @@ type World struct {
 
 	entities map[int32]*Entity
 	signs    map[blockPos]*Sign
+	ticks    map[blockPos]int64 // scheduled block ticks: position -> due tick
+
+	timeOfDay   int64
+	timeAdvance bool
 }
 
 func newWorld(s *Server) *World {
-	return &World{s: s, chunks: map[chunkPos]*chunk{}, spawn: Location{X: 0.5, Y: 65, Z: 0.5}, entities: map[int32]*Entity{}, signs: map[blockPos]*Sign{}}
+	return &World{s: s, chunks: map[chunkPos]*chunk{}, spawn: Location{X: 0.5, Y: 65, Z: 0.5}, entities: map[int32]*Entity{}, signs: map[blockPos]*Sign{}, ticks: map[blockPos]int64{}}
 }
 
 // Spawn returns where players appear.
@@ -250,15 +254,18 @@ func (w *World) Block(x, y, z int) BlockState {
 	return BlockState(sec.blocks[(y&15)<<8|(z&15)<<4|(x&15)])
 }
 
-// SetBlock changes a block and shows the change to players who have the chunk.
+// SetBlock changes a block and shows the change to players who have the chunk. Modules
+// implementing BlockChangeHandler are told about the change afterwards.
 func (w *World) SetBlock(x, y, z int, b BlockState) {
-	if !w.set(x, y, z, b) {
+	old, changed := w.set(x, y, z, b)
+	if !changed {
 		return
 	}
 	cx, cz := floorDiv16(x), floorDiv16(z)
 	w.s.broadcastPacket(func(v *version) []byte {
 		return v.blockChangePacket(x, y, z, b)
 	}, nil, func(p *Player) bool { return w.inView(p, cx, cz) })
+	w.s.fireBlockChange(x, y, z, old, b)
 }
 
 // Fill sets every block in the box between two corners (inclusive).
@@ -272,16 +279,16 @@ func (w *World) Fill(x1, y1, z1, x2, y2, z2 int, b BlockState) {
 	}
 }
 
-// set stores a block and reports whether it changed.
-func (w *World) set(x, y, z int, b BlockState) bool {
+// set stores a block and returns the previous state and whether it changed.
+func (w *World) set(x, y, z int, b BlockState) (old BlockState, changed bool) {
 	if y < worldMinY || y >= worldMinY+worldHeight || b < 0 || b > maxBlockState {
-		return false
+		return Air, false
 	}
 	pos := chunkPos{floorDiv16(x), floorDiv16(z)}
 	c := w.chunks[pos]
 	if c == nil {
 		if b == Air {
-			return false
+			return Air, false
 		}
 		c = &chunk{}
 		w.chunks[pos] = c
@@ -290,15 +297,15 @@ func (w *World) set(x, y, z int, b BlockState) bool {
 	sec := c.sections[si]
 	if sec == nil {
 		if b == Air {
-			return false
+			return Air, false
 		}
 		sec = &section{}
 		c.sections[si] = sec
 	}
 	i := (y&15)<<8 | (z&15)<<4 | (x & 15)
-	old := BlockState(sec.blocks[i])
+	old = BlockState(sec.blocks[i])
 	if old == b {
-		return false
+		return old, false
 	}
 	sec.blocks[i] = uint16(b)
 	switch {
@@ -318,7 +325,7 @@ func (w *World) set(x, y, z int, b BlockState) bool {
 	if len(w.signs) > 0 && !isSignBlock(b) {
 		delete(w.signs, blockPos{x, y, z}) // the text goes with the block
 	}
-	return true
+	return old, true
 }
 
 // isSignBlock reports whether a block can hold a sign's text.

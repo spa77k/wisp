@@ -8,7 +8,7 @@ The original README recorded an 8.3 MB binary, a 14.7 MB `scratch` image, 9 MB i
 
 ## Configuration
 
-Settings are read from environment variables.
+Settings are read from `wisp.json` in the working directory (or the file passed with `--config <file>`, or `WISP_CONFIG`), then overridden by environment variables. The file is optional. Its keys are the camelCase forms of the variables below (`port` for `SERVER_PORT`, `motd`, `maxPlayers`, `maxConnections`, `loginThrottleMs`, `onlineMode`, `sessionServer`, `velocityForwardingSecret`, `viewDistance`, `whitelist`, `ops`, `rconPort`, `rconPassword`, `logDir`), plus `modules` and `externalModules`.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -31,6 +31,44 @@ Settings are read from environment variables.
 
 Operators can always join, even when they are not on the whitelist.
 
+In `wisp.json`, `modules` maps module names to their settings. When `modules` is present, only those modules run (`{}` runs none); when it is absent, `MODULES` or the default-enabled modules (`spleef` in the bundled binary) are used. Settings are validated when the server starts: an unknown module, unknown setting or wrong value type stops startup with an error.
+
+## Modules, wisp.json and the CLI
+
+```json
+{
+  "port": 25565,
+  "modules": {
+    "spleef": {},
+    "worldsave": { "dir": "world", "interval": 6000 },
+    "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true }
+  }
+}
+```
+
+Bundled modules:
+
+| Module | Settings (default) | Notes |
+| --- | --- | --- |
+| `spleef` | none | Example game; enabled by default |
+| `worldsave` | `dir` (`world`), `interval` (6000) | Saves blocks, signs, spawn and time to `<dir>/world.json.gz`. Loads at startup; saves every `interval` ticks while automatic saving is on, on `/save-all` and on stop. `interval` `0` turns periodic saving off |
+| `blockupdate` | `water`, `lava`, `gravity`, `crops`, `redstone` (all `true`) | Water/lava flow up to 7/3 blocks and dry up without a source; sand and gravel fall; wheat, carrots, potatoes, beetroots, nether wart, cocoa, sweet berries and sugar cane grow; wire, torches, levers, buttons and lamps work. Players can place and break blocks while this module is loaded. Simplified: fluids flow only into air, crops ignore light, and there are no pistons, comparators, repeaters or other components |
+
+The `wisp` binary is also a CLI:
+
+```sh
+wisp [--config wisp.json] run                 # default command
+wisp module list                              # registered modules and their state
+wisp module info <name>                       # version, description and settings
+wisp module enable <name>                     # enables in wisp.json (keeps default modules)
+wisp module disable <name>                    # disables in wisp.json
+wisp module add <name|import-path>            # bundled name enables; import path adds an external module
+wisp module remove <name|import-path>         # disables a module or removes an external import
+wisp build [-o output]                        # default output: wisp-server
+```
+
+External modules are Go modules. `wisp module add <import-path>` records the path in `externalModules` in `wisp.json`. Running `wisp build` in a Go module directory (such as a checkout of the wisp repository) fetches those modules with `go get`, generates a `main` package importing `github.com/spa77k/wisp/launcher`, the bundled module packages and the external packages, and runs `go build`. Enable the resulting modules by their registered name. Modules are compiled into the binary; wisp does not load Go plugins, scripts or WASM at runtime.
+
 ## Commands
 
 | Command | Who | Notes |
@@ -45,7 +83,7 @@ Operators can always join, even when they are not on the whitelist.
 | `tp`, `teleport` | operators | `<x> <y> <z>`, `<player>`, `<targets> <x> <y> <z>` or `<targets> <player>`. `~` means relative |
 | `whitelist on\|off\|list` | operators | |
 | `tps` | operators | 1, 5 and 15 minute averages, measured like Paper |
-| `save-all [flush]`, `save-on`, `save-off` | operators | Reply like vanilla; nothing is written to disk |
+| `save-all [flush]`, `save-on`, `save-off` | operators | Reply like vanilla. `save-all` calls `OnSave` on save modules (`flush` asks them to sync to disk); `save-on`/`save-off` toggle automatic saving. Without a save module nothing is written |
 | `stop` | operators | Stops the server |
 
 Targets are a player name, `@a` (everyone), or `@s`/`@p` (the sender). The `minecraft:` prefix is accepted, as in `minecraft:kick @a`. The console and RCON count as operators.
@@ -75,6 +113,23 @@ Players who connect to the server directly are refused with "This server require
 ### Protocol translation and Bedrock
 
 For Java versions outside wisp's supported range, use a compatible protocol translator on Velocity and verify the exact client/proxy versions you plan to use. For Bedrock, consult the Geyser and Floodgate compatibility documentation. The repository does not document a real Bedrock client test.
+
+## Writing modules
+
+Modules register themselves with `server.RegisterModule` or, to declare metadata and settings for `wisp module info` and `wisp.json`, with `server.RegisterModuleInfo`:
+
+```go
+func init() {
+	server.RegisterModuleInfo(server.ModuleInfo{
+		Name: "mymod", Version: "1.0.0", Description: "Does something",
+		Settings: []server.SettingInfo{{Name: "radius", Default: 8, Description: "Effect radius"}},
+	}, func(st server.Settings) (server.Module, error) {
+		return New(st.Int("radius", 8)), nil
+	})
+}
+```
+
+The launcher passes settings from `wisp.json` as `server.Settings` and rejects unknown keys or wrong types before the module is created. Besides the handlers in `server/module.go` and `server/events.go`, a module can implement `BlockChangeHandler` (`OnBlockChange` after any block change), `BlockTickHandler` (`OnBlockTick` for ticks scheduled with `World.ScheduleBlockTick`), `WorldRestoreHandler` (`OnWorldRestore` after `World.Restore`) and `SaveHandler` (`OnSave` called by `/save-all`). `World.Snapshot` and `World.Restore` copy blocks, signs, spawn point and time of day in and out of a `server.WorldSnapshot`. `Server.TickCount` returns the tick number and `Server.AutoSave` reports whether `/save-on` is active. All of these run on the game loop; a block-change handler should schedule a block tick instead of changing the same block synchronously.
 
 ## Development
 
