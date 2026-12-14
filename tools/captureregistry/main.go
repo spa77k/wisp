@@ -339,14 +339,6 @@ func (b *buf) i32Read() int32 {
 	return int32(binary.BigEndian.Uint32(v))
 }
 
-func (b *buf) i64Read() int64 {
-	v := b.read(8)
-	if v == nil {
-		return 0
-	}
-	return int64(binary.BigEndian.Uint64(v))
-}
-
 // skipNBT skips one network NBT value (tag type and payload, the root has no name).
 func (b *buf) skipNBT() { b.skipTag(b.u8()) }
 

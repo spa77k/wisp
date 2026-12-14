@@ -126,14 +126,6 @@ func (p *Player) windowSlotOf(slot int) int {
 	return window0Slot(slot)
 }
 
-// inventorySlotOf maps a window slot of the window the player has open to an inventory slot.
-func (p *Player) inventorySlotOf(windowSlot int) int {
-	if p.menu != nil {
-		return p.menu.inventorySlot(windowSlot)
-	}
-	return inventorySlot0(windowSlot)
-}
-
 // windowItems is what the window the player has open holds, in window slot order.
 func (p *Player) windowItems() []ItemStack {
 	inv := p.inv
