@@ -609,7 +609,7 @@ func (v *version) playerMetaPacket(p *Player) []byte {
 	}
 	entityMeta(w, 6, metaPose)
 	w.varint(pose)
-	entityMeta(w, 14, metaByte) // displayed skin layers
+	entityMeta(w, 16, metaByte) // displayed skin layers
 	w.u8(0x7f)                  // all of them
 	w.u8(0xff)
 	return packet(v.playID("minecraft:set_entity_data"), w.b)

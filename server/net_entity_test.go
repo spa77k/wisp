@@ -1,6 +1,7 @@
 package server
 
 import (
+	"maps"
 	"math"
 	"slices"
 	"testing"
@@ -317,25 +318,27 @@ func TestCommonEntityMetadata(t *testing.T) {
 
 // TestPlayerMetaChanged checks that sneaking and the skin layers go out.
 func TestPlayerMetaChanged(t *testing.T) {
-	s := newTestServer(t, Config{})
-	addPlayer(s, "A")
-	b := addPlayer(s, "B")
-	take(t, b.conn)
-	s.handle(event{kind: evFunc, fn: func() { s.fireSneak(s.Player("A"), true) }})
-	var data frame
-	for _, f := range take(t, b.conn) {
-		if f.id == defaultVersion.playID("minecraft:set_entity_data") {
-			data = f
-		}
-	}
-	if data.id == 0 {
-		t.Fatal("sneaking did not send the player's metadata")
-	}
-	got := readMeta(t, data)
-	for _, idx := range []byte{0, 6, 14} {
-		if _, ok := got[idx]; !ok {
-			t.Fatalf("player metadata %d missing (have %v)", idx, got)
-		}
+	for _, v := range versions {
+		t.Run(v.name, func(t *testing.T) {
+			s := newTestServer(t, Config{})
+			a := addPlayer(s, "A")
+			b := addPlayerVer(s, "B", v)
+			take(t, b.conn)
+			for _, change := range []func(*Player, bool){s.fireSneak, s.fireSprint} {
+				change(a, true)
+				frames := take(t, b.conn)
+				if len(frames) != 1 || frames[0].id != v.playID("minecraft:set_entity_data") {
+					t.Fatal("expected one player metadata update")
+				}
+				got := readMeta(t, frames[0])
+				// Avatar.DATA_PLAYER_MODE_CUSTOMISATION is byte 16. LivingEntity
+				// reserves 14 for an optional sleeping position.
+				want := map[byte]int32{0: metaByte, 6: metaPose, 16: metaByte}
+				if !maps.Equal(got, want) {
+					t.Fatalf("player metadata: got %v, want %v", got, want)
+				}
+			}
+		})
 	}
 }
 
