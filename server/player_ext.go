@@ -35,6 +35,7 @@ type playerState struct {
 	cameraEID        int32   // 0 when the camera is the player
 	usingSince       int64   // tick the player started using an item (bow, food), 0 when not using
 	usingHand        Hand    // the hand holding the item in use
+	usingItem        string  // the type of the item in use
 	velX, velY, velZ float64 // the last movement per tick, from the client's moves
 	moveTick         int64
 	fireTicks        int
@@ -483,7 +484,7 @@ func (p *Player) startUsing(hand Hand) {
 	if p.usingSince != 0 || !usesOverTime(p.itemIn(hand)) {
 		return
 	}
-	p.usingSince, p.usingHand = p.s.tick, hand
+	p.usingSince, p.usingHand, p.usingItem = p.s.tick, hand, p.itemIn(hand).Type.Name()
 	p.metaChanged()
 }
 

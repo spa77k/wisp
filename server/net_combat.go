@@ -289,11 +289,17 @@ func usesOverTime(s ItemStack) bool {
 	return consumeTicks(s) > 0 || useItemNames[s.Type.Name()]
 }
 
-// tickUseItem ends the use of an item that has been held for its whole consume time. It runs only
-// for players who are using one (see the game loop).
+// tickUseItem ends the use of an item that has been held for its whole consume time, and stops
+// it without a release when the hand no longer holds that item, as vanilla's
+// LivingEntity.updatingUsingItem does (the client stops on its own and sends nothing). It runs
+// only for players who are using one (see the game loop).
 func (s *Server) tickUseItem(p *Player) {
 	hand := p.usingHand
 	item := p.itemIn(hand)
+	if item.IsEmpty() || item.Type.Name() != p.usingItem {
+		p.stopUsing()
+		return
+	}
 	ticks := consumeTicks(item)
 	if ticks == 0 || p.UsingItemTicks() < ticks {
 		return

@@ -989,3 +989,34 @@ func TestNotConsumed(t *testing.T) {
 		t.Error("the bow stopped being used")
 	}
 }
+
+// TestUsingStopsWhenTheItemChanges checks that an item stops being used, without a release, when
+// the hand no longer holds it, so that a stale use does not keep a shield from being raised.
+func TestUsingStopsWhenTheItemChanges(t *testing.T) {
+	m := &combatModule{}
+	ts, err := NewTestServer(Config{}, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := ts.Join("A")
+	ts.Tick(1) // the use timer counts from a tick after 0
+	a.Inventory().SetItem(0, NewItem("bow", 1))
+	ts.UseItem(a, MainHand)
+	ts.Tick(1)
+	if _, _, ok := a.UsingItem(); !ok {
+		t.Fatal("the bow is not in use")
+	}
+	// the bow leaves the hand without the slot changing (moved in the inventory)
+	a.Inventory().SetItem(0, NewItem("iron_sword", 1))
+	ts.Tick(1)
+	if _, _, ok := a.UsingItem(); ok {
+		t.Fatal("the bow is still in use after it left the hand")
+	}
+	// now the shield in the off hand can be raised
+	a.Inventory().SetItem(SlotOffhand, NewItem("shield", 1))
+	ts.UseItem(a, OffHand)
+	ts.Tick(1)
+	if _, item, ok := a.UsingItem(); !ok || item.Type.Name() != "shield" {
+		t.Fatalf("the shield was not raised: %v %v", item, ok)
+	}
+}
