@@ -2,7 +2,9 @@ package server
 
 import (
 	"fmt"
+	"io"
 	"testing"
+	"time"
 )
 
 func TestBlockLightData(t *testing.T) {
@@ -196,5 +198,22 @@ func TestWriteBitSet(t *testing.T) {
 		if fmt.Sprint(w.b) != fmt.Sprint(c.want) {
 			t.Errorf("protocol %d mask %#x: %v, want %v", c.protocol, c.mask, w.b, c.want)
 		}
+	}
+}
+
+func TestLightAt(t *testing.T) {
+	s := &Server{cfg: Config{ViewDistance: 4}, log: &Logger{out: io.Discard, now: time.Now}}
+	s.world = newWorld(s)
+	w := s.world
+	if sky, block := w.LightAt(0, 64, 0); sky != 15 || block != 0 {
+		t.Fatalf("empty world light = %d, %d", sky, block)
+	}
+	w.SetBlock(0, 70, 0, MustBlock("stone"))
+	if sky, _ := w.LightAt(0, 69, 0); sky >= 15 {
+		t.Fatalf("under stone sky light = %d", sky)
+	}
+	w.SetBlock(5, 64, 5, MustBlock("lantern"))
+	if _, block := w.LightAt(5, 64, 5); block != 15 {
+		t.Fatalf("lantern block light = %d", block)
 	}
 }

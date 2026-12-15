@@ -46,12 +46,49 @@ func (b BlockState) LightEmission() int {
 	return int(blockLight[b] >> 4)
 }
 
+// LightDampening returns how much a block dims light passing through it (0 to 15).
+func (b BlockState) LightDampening() int { return b.lightDampening() }
+
 // lightDampening returns how much a block dims light passing through it (15 blocks it).
 func (b BlockState) lightDampening() int {
 	if b < 0 || int(b) >= len(blockLight) {
 		return 0
 	}
 	return int(blockLight[b] & 15)
+}
+
+// LightAt returns the sky light and block light levels (0-15) at a position.
+func (w *World) LightAt(x, y, z int) (sky, block int) {
+	if y >= worldMinY+worldHeight {
+		return 15, 0
+	}
+	if y < worldMinY {
+		return 0, 0
+	}
+	cx, cz := chunkCoord(float64(x)), chunkCoord(float64(z))
+	l := w.light(cx, cz)
+	si := (y - worldMinY) >> 4
+	pi := si + 1
+	i := (y&15)<<8 | (z&15)<<4 | (x & 15)
+	read := func(secs *[sectionCount + 2][]byte) int {
+		if pi < 0 || pi >= len(secs) {
+			return 0
+		}
+		b := secs[pi]
+		if b == nil {
+			return 0
+		}
+		v := b[i>>1]
+		if i&1 != 0 {
+			v >>= 4
+		}
+		return int(v & 15)
+	}
+	sky = read(&l.sky)
+	if l.sky[pi] == nil && l.darkSky&(1<<pi) == 0 {
+		sky = 15
+	}
+	return sky, read(&l.block)
 }
 
 // chunkLight holds the light sections of a chunk, indexed like the packet: 0 is the section
