@@ -141,6 +141,11 @@ func (w *World) explodeFirework(e *Entity) {
 	e.Remove()
 }
 
+// TNTExplosionHandler receives a primed TNT explosion before its visual effect.
+type TNTExplosionHandler interface {
+	OnTNTExplosion(x, y, z, radius float64)
+}
+
 // explodeTNT blows up a primed TNT with the vanilla radius and pushes nearby players.
 func (w *World) explodeTNT(e *Entity) {
 	const radius = 4.0
@@ -157,6 +162,11 @@ func (w *World) explodeTNT(e *Entity) {
 			continue
 		}
 		push[p] = [3]float64{(p.x - e.x) / d * f, (p.y - e.y) / d * f, (p.z - e.z) / d * f}
+	}
+	for _, mod := range w.s.modules {
+		if h, ok := mod.(TNTExplosionHandler); ok {
+			h.OnTNTExplosion(e.x, e.y+e.size()/16, e.z, radius)
+		}
 	}
 	w.Explosion(e.x, e.y+e.size()/2, e.z, radius, push)
 	e.Remove()

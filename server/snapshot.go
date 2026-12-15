@@ -16,14 +16,21 @@ type SavedSign struct {
 	Sign    Sign
 }
 
+// SavedBlockEntity stores the data at one position in a WorldSnapshot.
+type SavedBlockEntity struct {
+	X, Y, Z int
+	Entity  BlockEntity
+}
+
 // WorldSnapshot is everything World.Snapshot copies out of the world: the spawn point, the
-// time of day, every non-air block and every sign text. Entities and players are not included.
+// time of day, blocks, block entities and sign text. Entities and players are not included.
 type WorldSnapshot struct {
-	Spawn       Location
-	TimeOfDay   int64
-	TimeAdvance bool
-	Blocks      []SavedBlock
-	Signs       []SavedSign
+	Spawn         Location
+	TimeOfDay     int64
+	TimeAdvance   bool
+	Blocks        []SavedBlock
+	Signs         []SavedSign
+	BlockEntities []SavedBlockEntity `json:",omitempty"`
 }
 
 // Snapshot returns a copy of the world's blocks, signs, spawn point and time.
@@ -60,6 +67,11 @@ func (w *World) Snapshot() WorldSnapshot {
 				y := worldMinY + si*16 + (i >> 8)
 				z := int(cp.z)*16 + ((i >> 4) & 15)
 				snap.Blocks = append(snap.Blocks, SavedBlock{X: x, Y: y, Z: z, State: b})
+				if len(w.blockEntities) > 0 {
+					if e, ok := w.blockEntities[blockPos{x, y, z}]; ok {
+						snap.BlockEntities = append(snap.BlockEntities, SavedBlockEntity{X: x, Y: y, Z: z, Entity: e.clone()})
+					}
+				}
 			}
 		}
 	}
@@ -81,12 +93,18 @@ func (w *World) Snapshot() WorldSnapshot {
 func (w *World) Restore(snap WorldSnapshot) {
 	w.chunks = map[chunkPos]*chunk{}
 	w.signs = map[blockPos]*Sign{}
+	w.blockEntities = map[blockPos]BlockEntity{}
 	w.ticks = map[blockPos]int64{}
 	w.spawn = snap.Spawn
 	w.timeOfDay = snap.TimeOfDay
 	w.timeAdvance = snap.TimeAdvance
 	for _, b := range snap.Blocks {
 		w.set(b.X, b.Y, b.Z, b.State)
+	}
+	for _, e := range snap.BlockEntities {
+		if w.validBlockEntity(e.X, e.Y, e.Z, e.Entity) {
+			w.blockEntities[blockPos{e.X, e.Y, e.Z}] = e.Entity.clone()
+		}
 	}
 	for _, s := range snap.Signs {
 		sg := s.Sign

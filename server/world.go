@@ -27,6 +27,7 @@ type BlockState int32
 const Air BlockState = 0
 
 type blockInfo struct {
+	entityKind    string
 	name          string
 	def, min, max BlockState
 	props         []blockProp // sorted by name; the first is the most significant digit
@@ -54,7 +55,7 @@ var blocks, blocksByID = func() (map[string]*blockInfo, []*blockInfo) {
 		for i := range v {
 			v[i], _ = strconv.Atoi(f[i+1])
 		}
-		b := &blockInfo{name: f[0], def: BlockState(v[0]), min: BlockState(v[1]), max: BlockState(v[2])}
+		b := &blockInfo{name: f[0], entityKind: blockEntityKind(f[0]), def: BlockState(v[0]), min: BlockState(v[1]), max: BlockState(v[2])}
 		if len(f) > 4 && f[4] != "" {
 			for _, p := range strings.Split(f[4], ";") {
 				k, vals, _ := strings.Cut(p, "=")
@@ -218,16 +219,24 @@ type World struct {
 	chunks map[chunkPos]*chunk
 	spawn  Location
 
-	entities map[int32]*Entity
-	signs    map[blockPos]*Sign
-	ticks    map[blockPos]int64 // scheduled block ticks: position -> due tick
+	blockEntities map[blockPos]BlockEntity
+	entities      map[int32]*Entity
+	signs         map[blockPos]*Sign
+	ticks         map[blockPos]int64 // scheduled block ticks: position -> due tick
 
 	timeOfDay   int64
 	timeAdvance bool
 }
 
 func newWorld(s *Server) *World {
-	return &World{s: s, chunks: map[chunkPos]*chunk{}, spawn: Location{X: 0.5, Y: 65, Z: 0.5}, entities: map[int32]*Entity{}, signs: map[blockPos]*Sign{}, ticks: map[blockPos]int64{}}
+	return &World{
+		s: s, spawn: Location{X: 0.5, Y: 65, Z: 0.5},
+		chunks:        map[chunkPos]*chunk{},
+		blockEntities: map[blockPos]BlockEntity{},
+		entities:      map[int32]*Entity{},
+		signs:         map[blockPos]*Sign{},
+		ticks:         map[blockPos]int64{},
+	}
 }
 
 // Spawn returns where players appear.
@@ -320,6 +329,12 @@ func (w *World) set(x, y, z int, b BlockState) (old BlockState, changed bool) {
 			if n := w.chunks[chunkPos{pos.x + dx, pos.z + dz}]; n != nil {
 				n.packet = [3][]byte{}
 			}
+		}
+	}
+	if len(w.blockEntities) > 0 {
+		p := blockPos{x, y, z}
+		if _, ok := w.blockEntities[p]; ok && !keepBlockEntity(old, b) {
+			delete(w.blockEntities, p)
 		}
 	}
 	if len(w.signs) > 0 && !isSignBlock(b) {

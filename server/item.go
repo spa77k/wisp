@@ -1,5 +1,7 @@
 package server
 
+import "fmt"
+
 // Items, player inventories and container menus.
 //
 // The server keeps the authoritative copy of every inventory. Clients cannot change an inventory
@@ -8,6 +10,19 @@ package server
 
 // ItemType is an item, such as "diamond_sword". The zero value is an empty slot (air).
 type ItemType struct{ name string }
+
+// MarshalText stores item names in JSON snapshots.
+func (t ItemType) MarshalText() ([]byte, error) { return []byte(t.name), nil }
+
+// UnmarshalText resolves an item name against the supported registries.
+func (t *ItemType) UnmarshalText(data []byte) error {
+	item, ok := Item(string(data))
+	if !ok {
+		return fmt.Errorf("unknown item %q", data)
+	}
+	*t = item
+	return nil
+}
 
 // Name returns the item's name without the "minecraft:" prefix, or "" for air.
 func (t ItemType) Name() string { return t.name }
@@ -294,6 +309,9 @@ func (inv *Inventory) Remove(t ItemType, n int) int {
 	}
 	return took
 }
+
+// MaxStackSize returns the item stack limit including a custom override.
+func (s ItemStack) MaxStackSize() int { return s.maxStack() }
 
 func (s ItemStack) maxStack() int {
 	if s.MaxStack > 0 {
