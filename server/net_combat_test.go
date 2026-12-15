@@ -671,6 +671,26 @@ func TestClientAbilities(t *testing.T) {
 	}
 }
 
+// TestSpectatorFlies checks that a spectator flies, as in vanilla, and that the client's
+// flight is not turned off.
+func TestSpectatorFlies(t *testing.T) {
+	ts, _ := newCombatServer(t)
+	p := ts.Join("A")
+	p.SetGameMode(Spectator)
+	if !p.Flying() {
+		t.Fatal("a spectator does not fly")
+	}
+	dispatchPlay(t, ts.Server, p, "minecraft:player_abilities", body(func(w *writer) { w.u8(0x02) }))
+	ts.RunPosted()
+	if !p.Flying() {
+		t.Fatal("the spectator's flight was turned off")
+	}
+	p.SetGameMode(Survival)
+	if p.Flying() {
+		t.Fatal("still flying in survival")
+	}
+}
+
 func TestClientCommandRespawn(t *testing.T) {
 	ts, m := newCombatServer(t)
 	p := ts.Join("A")

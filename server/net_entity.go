@@ -638,6 +638,7 @@ func (p *Player) sendShowPlayer(other *Player) {
 	if p.online {
 		p.conn.send(p.ver.spawnEntityPacket(other))
 		p.conn.send(p.ver.playerMetaPacket(other))
+		p.conn.send(p.ver.equipmentPacketAll(other.eid, other.equipment()))
 	}
 }
 

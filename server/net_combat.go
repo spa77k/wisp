@@ -79,7 +79,7 @@ func (p *Player) sendAbilities() {
 	if p.flying {
 		flags |= 0x02
 	}
-	if p.allowFlight || p.mode == Creative || p.mode == Spectator {
+	if p.canFly() {
 		flags |= 0x04
 	}
 	if p.mode == Creative {

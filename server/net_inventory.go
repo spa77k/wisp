@@ -47,8 +47,16 @@ func (p *Player) equipmentChanged() {
 	if p.conn == nil || !p.online {
 		return
 	}
+	slots := p.equipment()
+	p.s.broadcastPacket(func(v *version) []byte {
+		return v.equipmentPacketAll(p.eid, slots)
+	}, p, nil)
+}
+
+// equipment is what others see the player holding and wearing.
+func (p *Player) equipment() [6]ItemStack {
 	inv := p.inv
-	slots := [6]ItemStack{
+	return [6]ItemStack{
 		inv.slots[inv.held], // main hand
 		inv.slots[SlotOffhand],
 		inv.slots[SlotBoots],  // feet
@@ -56,9 +64,6 @@ func (p *Player) equipmentChanged() {
 		inv.slots[SlotChest],  // chest
 		inv.slots[SlotHelmet], // head
 	}
-	p.s.broadcastPacket(func(v *version) []byte {
-		return v.equipmentPacketAll(p.eid, slots)
-	}, p, nil)
 }
 
 // sendOpenMenu shows the player's open menu: the window, then its items.

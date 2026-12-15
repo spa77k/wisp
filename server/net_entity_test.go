@@ -916,6 +916,38 @@ func TestHiddenPlayer(t *testing.T) {
 	}
 }
 
+// TestSpectatorBody checks that, as in vanilla, a spectator's body is shown only to
+// spectators, also to a player who joins later.
+func TestSpectatorBody(t *testing.T) {
+	s := newTestServer(t, Config{})
+	a := addPlayer(s, "A")
+	b := addPlayer(s, "B")
+	take(t, a.conn)
+	take(t, b.conn)
+	has := func(p *Player, id string) bool {
+		return slices.Contains(ids(take(t, p.conn)), defaultVersion.playID(id))
+	}
+	s.handle(event{kind: evFunc, fn: func() { b.SetGameMode(Spectator) }})
+	if !has(a, "minecraft:remove_entities") {
+		t.Fatal("the spectator's body was not removed for a player")
+	}
+	s.handle(event{kind: evFunc, fn: func() { a.SetGameMode(Spectator) }})
+	if !has(a, "minecraft:add_entity") {
+		t.Fatal("a new spectator does not see the other spectator")
+	}
+	if has(b, "minecraft:remove_entities") {
+		t.Fatal("a spectator lost the body of a player turning spectator")
+	}
+	c := addPlayer(s, "C")
+	if seen := ids(take(t, c.conn)); slices.Contains(seen, defaultVersion.playID("minecraft:add_entity")) {
+		t.Fatal("a newcomer was sent a spectator's body")
+	}
+	s.handle(event{kind: evFunc, fn: func() { a.SetGameMode(Survival) }})
+	if !has(c, "minecraft:add_entity") {
+		t.Fatal("the body of a player leaving spectator was not shown")
+	}
+}
+
 // TestCameraAndBlockChange checks Set Camera and the per player block.
 func TestCameraAndBlockChange(t *testing.T) {
 	s := newTestServer(t, Config{})

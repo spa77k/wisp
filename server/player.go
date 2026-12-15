@@ -116,10 +116,40 @@ func (p *Player) SetGameMode(m GameMode) {
 	if m == p.mode {
 		return
 	}
+	if !p.online {
+		p.setMode(m)
+		return
+	}
+	others := p.s.Players()
+	seen := make([]bool, len(others))
+	sees := make([]bool, len(others))
+	for i, o := range others {
+		seen[i], sees[i] = o.seesBody(p), p.seesBody(o)
+	}
+	p.setMode(m)
+	p.s.broadcastPacket(func(v *version) []byte { return v.playerInfoGameModePacket(p) }, nil, nil)
+	for i, o := range others {
+		syncBody(o, p, seen[i])
+		syncBody(p, o, sees[i])
+	}
+}
+
+// setMode changes the game mode and the flight that comes with it: a spectator always flies,
+// as in vanilla.
+func (p *Player) setMode(m GameMode) {
 	p.mode = m
+	p.flying = m == Spectator || p.flying && p.canFly()
 	p.conn.send(p.ver.gameModeChangePacket(m))
-	if p.online {
-		p.s.broadcastPacket(func(v *version) []byte { return v.playerInfoGameModePacket(p) }, nil, nil)
+	p.sendAbilities()
+}
+
+// syncBody spawns or removes other's body for viewer when whether it sees it has changed.
+func syncBody(viewer, other *Player, saw bool) {
+	switch now := viewer.seesBody(other); {
+	case now && !saw:
+		viewer.sendShowPlayer(other)
+	case saw && !now:
+		viewer.sendHidePlayer(other)
 	}
 }
 

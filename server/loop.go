@@ -219,7 +219,9 @@ func (s *Server) join(p *Player) {
 		existing := s.Players()
 		c.send(v.playerInfoPacket(existing))
 		for _, other := range existing {
-			c.send(v.spawnEntityPacket(other))
+			if p.seesBody(other) {
+				c.send(v.spawnEntityPacket(other))
+			}
 		}
 	}
 	s.players[p.eid] = p
@@ -228,7 +230,7 @@ func (s *Server) join(p *Player) {
 
 	// everyone, the newcomer included, learns about the newcomer
 	s.broadcastPacket(func(v *version) []byte { return v.playerInfoPacket([]*Player{p}) }, nil, nil)
-	s.broadcastPacket(func(v *version) []byte { return v.spawnEntityPacket(p) }, p, nil)
+	s.broadcastPacket(func(v *version) []byte { return v.spawnEntityPacket(p) }, p, func(o *Player) bool { return o.seesBody(p) })
 	s.log.Infof("%s[/%s] logged in with entity id %d at (%.1f, %.1f, %.1f)", p.name, p.addr, p.eid, p.x, p.y, p.z)
 	s.Broadcast(Translate("multiplayer.player.joined", Text(p.name)).Color("yellow"))
 	for _, m := range s.modules {

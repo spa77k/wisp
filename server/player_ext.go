@@ -188,8 +188,14 @@ func (p *Player) SetVelocity(vx, vy, vz float64) { p.sendVelocity(vx, vy, vz) }
 
 // SetAllowFlight lets the player fly (double jump in survival); flying makes them fly now.
 func (p *Player) SetAllowFlight(allow, flying bool) {
-	p.allowFlight, p.flying = allow, flying && allow
+	p.allowFlight = allow
+	p.flying = p.mode == Spectator || flying && p.canFly()
 	p.sendAbilities()
+}
+
+// canFly reports whether the player may fly: allowed to, or in creative or spectator.
+func (p *Player) canFly() bool {
+	return p.allowFlight || p.mode == Creative || p.mode == Spectator
 }
 
 // Flying reports whether the player is flying.
@@ -367,17 +373,17 @@ func (p *Player) SetItemCooldown(t ItemType, ticks int) { p.sendCooldown(t, tick
 
 // HidePlayer stops this player from seeing other (its body; it stays in the player list).
 func (p *Player) HidePlayer(other *Player) {
-	if other == p {
+	if other == p || p.hidden[other.eid] {
 		return
 	}
+	saw := p.seesBody(other)
 	if p.hidden == nil {
 		p.hidden = map[int32]bool{}
 	}
-	if p.hidden[other.eid] {
-		return
-	}
 	p.hidden[other.eid] = true
-	p.sendHidePlayer(other)
+	if saw {
+		p.sendHidePlayer(other)
+	}
 }
 
 // ShowPlayer undoes HidePlayer.
@@ -386,7 +392,15 @@ func (p *Player) ShowPlayer(other *Player) {
 		return
 	}
 	delete(p.hidden, other.eid)
-	p.sendShowPlayer(other)
+	if p.seesBody(other) {
+		p.sendShowPlayer(other)
+	}
+}
+
+// seesBody reports whether this player's client is sent other's body. As in vanilla, a
+// spectator's body is shown only to other spectators.
+func (p *Player) seesBody(other *Player) bool {
+	return other != p && !p.hidden[other.eid] && (other.mode != Spectator || p.mode == Spectator)
 }
 
 // CanSee reports whether this player sees other.

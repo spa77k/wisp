@@ -346,7 +346,7 @@ func (s *Server) fireSprint(p *Player, v bool) {
 }
 
 func (s *Server) fireFly(p *Player, flying bool) {
-	if !p.allowFlight {
+	if !p.canFly() {
 		p.flying = false
 		p.sendAbilities()
 		return
