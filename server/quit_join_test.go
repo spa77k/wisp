@@ -1,0 +1,69 @@
+package server
+
+import "testing"
+
+// TestJoinSendsSkinLayers checks both players learn each other's skin layers on join.
+func TestJoinSendsSkinLayers(t *testing.T) {
+	for _, v := range versions {
+		t.Run(v.name, func(t *testing.T) {
+			s := newTestServer(t, Config{})
+			a := addPlayerVer(s, "A", v)
+			take(t, a.conn)
+			b := addPlayerVer(s, "B", v)
+			for name, c := range map[string]*Conn{"A": a.conn, "B": b.conn} {
+				found := false
+				for _, f := range take(t, c) {
+					if f.id == v.playID("minecraft:set_entity_data") && readMeta(t, f)[16] == metaByte {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("%s did not get the other player's skin layers", name)
+				}
+			}
+		})
+	}
+}
+
+// TestQuitDropsCursorAndClosesMenu checks the item on the cursor stays in the world and the
+// menu lets go of a player who disconnects.
+func TestQuitDropsCursorAndClosesMenu(t *testing.T) {
+	s := newTestServer(t, Config{})
+	p := addPlayer(s, "A")
+	closed := false
+	m := &Menu{Rows: 3, OnClose: func(*Player) { closed = true }}
+	p.OpenMenu(m)
+	p.inv.cursor = ItemStack{Type: MustItem("diamond"), Count: 5}
+	s.handle(event{kind: evQuit, p: p})
+	if !closed || len(m.Viewers()) != 0 {
+		t.Fatal("the menu was not closed for the leaving player")
+	}
+	for _, e := range s.world.Entities() {
+		if e.Kind() == KindItem && e.Item().Count == 5 {
+			return
+		}
+	}
+	t.Fatal("the item on the cursor was lost")
+}
+
+// TestEntityTeleportSyncsBase checks an entity teleport also moves the observer's base for
+// the next relative movements (Teleport Entity alone leaves it at the old position).
+func TestEntityTeleportSyncsBase(t *testing.T) {
+	for _, v := range versions {
+		t.Run(v.name, func(t *testing.T) {
+			s := newTestServer(t, Config{})
+			a := addPlayerVer(s, "A", v)
+			e := s.world.SpawnEntity(KindArmorStand, Location{X: 1.5, Y: 65, Z: -2.25})
+			take(t, a.conn)
+			e.Teleport(Location{X: 5, Y: 66, Z: 3})
+			got := ids(take(t, a.conn))
+			sync := v.playID("minecraft:entity_position_sync")
+			for _, id := range got {
+				if int32(id) == int32(sync) {
+					return
+				}
+			}
+			t.Fatalf("no entity_position_sync after teleport: %x", got)
+		})
+	}
+}

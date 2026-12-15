@@ -221,6 +221,7 @@ func (s *Server) join(p *Player) {
 		for _, other := range existing {
 			if p.seesBody(other) {
 				c.send(v.spawnEntityPacket(other))
+				c.send(v.playerMetaPacket(other))
 			}
 		}
 	}
@@ -231,6 +232,8 @@ func (s *Server) join(p *Player) {
 	// everyone, the newcomer included, learns about the newcomer
 	s.broadcastPacket(func(v *version) []byte { return v.playerInfoPacket([]*Player{p}) }, nil, nil)
 	s.broadcastPacket(func(v *version) []byte { return v.spawnEntityPacket(p) }, p, func(o *Player) bool { return o.seesBody(p) })
+	// the skin layers are not part of the spawn and default to none on the client
+	s.broadcastPacket(func(v *version) []byte { return v.playerMetaPacket(p) }, p, func(o *Player) bool { return o.seesBody(p) })
 	s.log.Infof("%s[/%s] logged in with entity id %d at (%.1f, %.1f, %.1f)", p.name, p.addr, p.eid, p.x, p.y, p.z)
 	s.Broadcast(Translate("multiplayer.player.joined", Text(p.name)).Color("yellow"))
 	for _, m := range s.modules {
@@ -244,6 +247,20 @@ func (s *Server) join(p *Player) {
 func (s *Server) removePlayer(p *Player, reason Component) {
 	if !p.online {
 		return
+	}
+	// as when a window closes: the menu lets go of the player and the item on the cursor
+	// stays in the game where the player stood
+	if m := p.menu; m != nil {
+		p.menu = nil
+		m.removeViewer(p)
+		if m.OnClose != nil {
+			m.OnClose(p)
+		}
+	}
+	if c := normStack(p.inv.cursor); !c.IsEmpty() {
+		p.inv.cursor = ItemStack{}
+		p.inv.dragMode, p.inv.dragSlots = 0, nil
+		p.throwIntoWorld(c)
 	}
 	p.online = false
 	for b := range p.bossBars {

@@ -267,23 +267,29 @@ func (v *version) headRotationPacket(p *Player) []byte {
 
 // Sync the observer's relative movement base as well as the rendered position.
 func (v *version) playerPositionSyncPacket(p *Player) []byte {
+	return v.positionSyncPacket(p.eid, p.x, p.y, p.z, p.yaw, p.pitch)
+}
+
+// positionSyncPacket is Entity Position Sync: unlike Teleport Entity, it also moves the base
+// the observer adds the next relative movements to.
+func (v *version) positionSyncPacket(eid int32, x, y, z float64, yaw, pitch float32) []byte {
 	return packet(v.playID("minecraft:entity_position_sync"), body(func(w *writer) {
-		w.varint(p.eid)
+		w.varint(eid)
 		if v.protocol >= 777 {
 			w.varint(0) // linear PositionPath
 		}
-		w.f64(p.x)
-		w.f64(p.y)
-		w.f64(p.z)
+		w.f64(x)
+		w.f64(y)
+		w.f64(z)
 		if v.protocol < 777 {
 			w.f64(0) // PositionMoveRotation velocity
 			w.f64(0)
 			w.f64(0)
 		}
-		w.f32(p.yaw)
-		w.f32(p.pitch)
+		w.f32(yaw)
+		w.f32(pitch)
 		if v.protocol >= 778 {
-			w.f32(p.yaw) // head rotation
+			w.f32(yaw) // head rotation
 		}
 		w.bool(false) // on ground
 	}))

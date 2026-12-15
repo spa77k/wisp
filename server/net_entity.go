@@ -372,12 +372,15 @@ func (e *Entity) sendMetaTo(p *Player) {
 	}
 }
 
-// sendTeleport moves the entity for everyone that has it.
+// sendTeleport moves the entity for everyone that has it. Teleport Entity carries the
+// velocity; Position Sync then moves the base later relative movements are added to, which
+// Teleport Entity leaves at the old position.
 func (e *Entity) sendTeleport() {
 	e.lastX, e.lastY, e.lastZ = e.x, e.y, e.z
 	for id := range e.seen {
 		if p := e.s.players[id]; p != nil {
 			p.conn.send(p.ver.entityTeleportKindPacket(e))
+			p.conn.send(p.ver.positionSyncPacket(e.eid, e.x, e.y, e.z, e.yaw, e.pitch))
 		}
 	}
 }
