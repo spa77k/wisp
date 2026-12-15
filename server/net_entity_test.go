@@ -1064,3 +1064,23 @@ func livingFlagsSent(t *testing.T, v *version, frames []frame) int {
 	}
 	return got
 }
+
+// TestFireballSpeedsUp checks that a fireball speeds up along its flight as in vanilla
+// (velocity + direction * 0.1, then * 0.95), instead of slowing down to a stop in the air.
+func TestFireballSpeedsUp(t *testing.T) {
+	ts, err := NewTestServer(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := ts.Join("A")
+	ball := ts.World().LaunchProjectile(KindFireball, Location{X: 0.5, Y: 100, Z: 0.5}, 0.1, 0, 0, a)
+	want := 0.1
+	for i := 0; i < 3; i++ {
+		ts.Tick(1)
+		want = (want + 0.1) * 0.95
+	}
+	vx, vy, vz := ball.Velocity()
+	if math.Abs(vx-want) > 1e-9 || vy != 0 || vz != 0 {
+		t.Fatalf("velocity %v %v %v, want %v 0 0", vx, vy, vz, want)
+	}
+}

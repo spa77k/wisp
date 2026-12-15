@@ -28,6 +28,16 @@ func entityPhysicsOf(k EntityKind) (gravity, drag, friction float64) {
 	return 0, 0, 0
 }
 
+// accelerationOf is how much a projectile speeds up along its flight each tick: 0.1 for the
+// fireballs (AbstractHurtingProjectile.INITAL_ACCELERATION_POWER).
+func accelerationOf(k EntityKind) float64 {
+	switch k {
+	case KindFireball, KindSmallFireball:
+		return 0.1
+	}
+	return 0
+}
+
 // projectileKind reports whether the entity flies and reports hits.
 func projectileKind(k EntityKind) bool {
 	switch k {
@@ -335,8 +345,15 @@ func (w *World) stepProjectile(e *Entity) {
 		if e.x != e.lastX || e.y != e.lastY || e.z != e.lastZ {
 			e.sendMoved(true)
 		}
-		// drag like vanilla: 0.99 for arrows and thrown items, 0.95 for fireballs
+		// drag like vanilla: 0.99 for arrows and thrown items, 0.95 for fireballs, which also
+		// speed up along their flight (AbstractHurtingProjectile.accelerationPower), as the
+		// client does with them
 		_, drag, _ := entityPhysicsOf(e.kind)
+		if a := accelerationOf(e.kind); a > 0 {
+			e.vx += ux * a
+			e.vy += uy * a
+			e.vz += uz * a
+		}
 		e.vx *= drag
 		e.vy *= drag
 		e.vz *= drag
