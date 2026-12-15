@@ -6,7 +6,7 @@ wispは、Goで作ったミニゲームをMinecraft: Java Editionで動かすサ
 
 ## wispが向いている用途
 
-毎回まっさらなワールドで始められるミニゲームやイベントに向いています。同梱の `worldsave` と `blockupdate` モジュールを使えば、簡易な水・溶岩、落下ブロック、作物、レッドストーン付きの小さな永続ワールドにもできます。遊びのルールはGoのモジュールとしてサーバーに組み込みます。Paperのプラグインを使いたいときは、別のサーバーを選んでください。
+毎回まっさらなワールドで始められるミニゲームやイベントに向いています。wisp自体はモジュールを持たない空のコアです。別リポジトリの公式モジュール [`github.com/spa77k/wisp-modules`](https://github.com/spa77k/wisp-modules) を使えば、簡易な水・溶岩、落下ブロック、作物、レッドストーン付きの小さな永続ワールドやバックアップも追加できます。遊びのルールはGoのモジュールとしてサーバーに組み込みます。Paperのプラグインを使いたいときは、別のサーバーを選んでください。
 
 ## 起動して動くか確かめる
 
@@ -26,7 +26,7 @@ docker logs wisp
 go run ./cmd/wisp
 ```
 
-ログに`Listening on`と出たら、`localhost:25565`へ接続します。同梱版はモジュールが無効の状態で始まるため、モジュールを有効にするか自分のゲームを追加するまでワールドは空です。同梱モジュールを試すには`MODULES=worldsave,blockupdate go run ./cmd/wisp`で起動します（Dockerでは`-e MODULES=worldsave,blockupdate`、ワールドを残すなら`-v wisp-world:/data/world`も付ける）。止めるときはDockerなら`docker stop wisp`、GoならCtrl+Cです。Goで起動するとすべてのネットワークインターフェースで待ち受けます。端末内だけで遊ぶなら、上のDockerコマンドを使うか、ファイアウォールで外からの接続を制限してください。
+ログに`Listening on`と出たら、`localhost:25565`へ接続します。同梱版はモジュールを持たない空のコアなので、モジュールを組み込んで有効にするか自分のゲームを追加するまでワールドは空です（「モジュール、wisp.json、CLI」の節を参照）。止めるときはDockerなら`docker stop wisp`、GoならCtrl+Cです。Goで起動するとすべてのネットワークインターフェースで待ち受けるので、端末内だけで遊ぶなら、上のDockerコマンドを使うか、ファイアウォールで外からの接続を制限してください。
 
 ## 接続できる人と再起動後に残る設定
 
@@ -36,7 +36,7 @@ go run ./cmd/wisp
 
 ## 最初に使う設定とコマンド
 
-設定は`wisp.json`と環境変数から読み込みます（環境変数が優先）。`SERVER_PORT`は標準で`25565`、`MAX_PLAYERS`は`20`です。`MODULES`には組み込んだモジュール名をカンマ区切りで指定します。`MODULES`も`wisp.json`の`modules`も無い場合は既定で有効なモジュールを読み込みます（同梱版には無し）。
+設定は`wisp.json`と環境変数から読み込みます（環境変数が優先）。`SERVER_PORT`は標準で`25565`、`MAX_PLAYERS`は`20`です。`MODULES`には組み込んだモジュール名をカンマ区切りで指定します。`MODULES`も`wisp.json`の`modules`も無い場合は既定で有効なモジュールを読み込みます（既定では無し）。
 
 プレイヤーは`/help`、`/list`、`/msg`などを使えます。OPは`/say`、`/kick`、`/stop`なども実行できます。遠隔からコマンドを実行するRCONは`RCON_PASSWORD`を設定するまで無効です。RCON経由ではOP権限で操作できるので、ポートをインターネットへ公開しないでください。
 
@@ -52,31 +52,41 @@ go run ./cmd/wisp
   "motd": "A Minecraft Server",
   "modules": {
     "worldsave": { "dir": "world", "interval": 6000 },
-    "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true }
-  }
+    "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true },
+    "backup": { "backupDir": "backups", "interval": 6000, "keep": 10 }
+  },
+  "externalModules": [
+    "github.com/spa77k/wisp-modules/worldsave",
+    "github.com/spa77k/wisp-modules/blockupdate",
+    "github.com/spa77k/wisp-modules/backup"
+  ]
 }
 ```
 
-`modules`を`{}`にするとモジュール無しで起動します。`modules`を書かなければ、`MODULES`が無い限り既定で有効なモジュールを読み込みます（同梱版には無し）。キーは環境変数のキャメルケース版です（`maxPlayers`、`viewDistance`、`onlineMode`、`whitelist`、`ops`、`rconPort`、`rconPassword`、`logDir`など）。
+`modules`を`{}`にするとモジュール無しで起動します。`modules`を書かなければ、`MODULES`が無い限り既定で有効なモジュールを読み込みます（既定では無し）。キーは環境変数のキャメルケース版です（`maxPlayers`、`viewDistance`、`onlineMode`、`whitelist`、`ops`、`rconPort`、`rconPassword`、`logDir`など）。
 
 `wisp`はモジュールとビルドのCLIも兼ねます。
 
 ```sh
-wisp module list                  # 登録済みモジュールと有効かどうか
-wisp module info blockupdate      # 説明・版・設定項目
-wisp module enable blockupdate    # wisp.jsonを書き換える
-wisp module disable worldsave
-wisp module add example.com/mymod # 外部Goモジュールを記録する
-wisp module remove example.com/mymod
-wisp build -o wisp-server         # 同梱＋外部モジュールで作り直す
+wisp module add github.com/spa77k/wisp-modules/worldsave
+wisp module add github.com/spa77k/wisp-modules/blockupdate
+wisp module add github.com/spa77k/wisp-modules/backup
+wisp build -o wisp-server         # モジュールを取得して新しい実行ファイルを作る
+./wisp-server module enable worldsave
+./wisp-server module enable blockupdate
+./wisp-server module enable backup
+./wisp-server module list         # 登録済みモジュールと有効かどうか
+./wisp-server module info backup  # 説明・版・設定項目
+./wisp-server module remove github.com/spa77k/wisp-modules/backup
 ```
 
-同梱モジュール：
+公式モジュール（別リポジトリ [`spa77k/wisp-modules`](https://github.com/spa77k/wisp-modules)）：
 
 - **`worldsave`**：ブロック・看板・スポーン地点・時刻を`world/world.json.gz`に保存し、起動時に読み込む。`interval`（既定6000ティック）ごと、`/save-all`、停止時に保存する。`/save-off`で自動保存を止め、`/save-on`で再開する（停止時は保存する）。
 - **`blockupdate`**：水と溶岩が最大7/3ブロック流れ、砂と砂利が落ち、小麦・ニンジン・ジャガイモ・ビートルート・ネザーウォート・カカオ・スイートベリー・サトウキビが育ち、基本レッドストーン（ワイヤー・トーチ・レバー・ボタン・ランプ）が動く。有効な間はプレイヤーのブロック設置・破壊もできる。バニラの完全な再現ではなく簡易版で、流体は空気にしか流れず、ピストン・コンパレーター・リピーターなどは無い。
+- **`backup`**：`interval`ティックごと（自動保存がオンの間）にワールドのスナップショットを`<backupDir>/world-<日時>.json.gz`へ保存し、`keep`世代だけ残す。形式は`worldsave`と同じ。OPは`/backup`、`/backup list`、`/rollback [名前]`を使える。復元の前に現在のワールドを`pre-restore`として自動でバックアップする。
 
-同梱していないモジュールはGoのモジュールです。`wisp module add <import path>`で`wisp.json`にインポートパスを記録し、Goのモジュールがあるディレクトリ（wispリポジトリのチェックアウトなど）で`wisp build`を実行すると同梱モジュールと一緒に新しい実行ファイルへ組み込まれます。その後、登録された名前で`wisp module enable <名前>`します。実行時に動的ロードする仕組みはなく、GoプラグインやWASMは読み込みません。Dockerでワールドを残すには`-v wisp-world:/data/world`のようにボリュームを付けてください。
+モジュールはすべてGoのモジュールです。`wisp module add <import path>`で`wisp.json`の`externalModules`にインポートパスを記録し、`wisp build`が`go get`でwispとモジュールを取得し、`github.com/spa77k/wisp/launcher`とモジュールをimportする`main`を生成して`go build`します。Goのモジュールがあるディレクトリ（wispリポジトリのチェックアウトなど）ではそのモジュール内で、それ以外では一時的なGoモジュールでビルドします。組み込んだモジュールは登録された名前で`wisp module enable <名前>`として有効にします。実行時に動的ロードする仕組みはなく、GoプラグインやWASMは読み込みません。Dockerイメージは空のコアの実行ファイルだけなので、Dockerでワールドを残すには`worldsave`を組み込んだ実行ファイルを使い、`-v wisp-world:/data/world`のようにボリュームを付けてください。
 
 ## Goで最初のモジュールを組み込む
 
@@ -105,7 +115,7 @@ func init() { server.RegisterModule("pad", func() server.Module { return pad{} }
 func main() { launcher.Main() }
 ```
 
-同梱のサーバーを止めてから実行し、`localhost:25565`へ接続します。石の上から始まれば、モジュールが読み込まれています。
+起動中のサーバーを止めてから実行し、`localhost:25565`へ接続します。石の上から始まれば、モジュールが読み込まれています。
 
 ```sh
 MODULES=pad go run ./cmd/wisp-pad
@@ -140,7 +150,7 @@ go test ./...
 
 ## 起動・接続できないとき
 
-- **ポートを開けない：** 同梱版やサンプルが起動したままか確認します。Goは`SERVER_PORT=25566 go run ./cmd/wisp`、Dockerは`-p 127.0.0.1:25566:25565`でポートを変更できます。接続先も`25566`に変えます。
+- **ポートを開けない：** 別のサーバーが起動したままか確認します。Goは`SERVER_PORT=25566 go run ./cmd/wisp`、Dockerは`-p 127.0.0.1:25566:25565`でポートを変更できます。接続先も`25566`に変えます。
 - **対応しないバージョンと表示される：** クライアントの起動構成を開き、上に挙げたJava版のバージョンか見ます。それ以外は技術資料のプロトコル変換の項目を読み、実際の組み合わせを試してから招待します。
 - **Velocityが要求される、またはログインに失敗する：** 転送を設定した場合はプロキシへ接続します。直接接続の場合はクライアントでMinecraftアカウントにログインし直します。
 

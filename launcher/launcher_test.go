@@ -234,8 +234,6 @@ func TestBuildMainSource(t *testing.T) {
 	src := buildMainSource([]string{"example.com/a", "example.com/a", "example.com/b"})
 	for _, want := range []string{
 		`"github.com/spa77k/wisp/launcher"`,
-		`_ "github.com/spa77k/wisp/modules/worldsave"`,
-		`_ "github.com/spa77k/wisp/modules/blockupdate"`,
 		`_ "example.com/a"`,
 		`_ "example.com/b"`,
 		"func main() { launcher.Main() }",
@@ -244,8 +242,19 @@ func TestBuildMainSource(t *testing.T) {
 			t.Fatalf("source missing %s:\n%s", want, src)
 		}
 	}
+	if strings.Contains(src, "worldsave") || strings.Contains(src, "blockupdate") {
+		t.Fatalf("source imports a bundled module:\n%s", src)
+	}
 	if strings.Count(src, `"example.com/a"`) != 1 {
 		t.Fatalf("duplicate import kept:\n%s", src)
+	}
+}
+
+func TestBuildMainSourceEmpty(t *testing.T) {
+	src := buildMainSource(nil)
+	want := "import (\n\t\"github.com/spa77k/wisp/launcher\"\n)\n\nfunc main() { launcher.Main() }\n"
+	if !strings.HasSuffix(src, want) {
+		t.Fatalf("empty build source:\n%s", src)
 	}
 }
 
@@ -265,8 +274,21 @@ func TestParseGlobal(t *testing.T) {
 	}
 }
 
-func TestRunBuildRequiresGoModule(t *testing.T) {
+func TestRunBuildArguments(t *testing.T) {
 	t.Setenv("WISP_CONFIG", "")
+	dir := t.TempDir()
+	var buf bytes.Buffer
+	if err := runBuild(filepath.Join(dir, "wisp.json"), []string{"--nope"}, &buf); err == nil {
+		t.Fatal("unknown flag accepted")
+	}
+	if err := runBuild(filepath.Join(dir, "wisp.json"), []string{"-o"}, &buf); err == nil {
+		t.Fatal("missing output path accepted")
+	}
+}
+
+func TestRunBuildStandaloneUsesGo(t *testing.T) {
+	t.Setenv("WISP_CONFIG", "")
+	t.Setenv("PATH", t.TempDir())
 	dir := t.TempDir()
 	old, err := os.Getwd()
 	if err != nil {
@@ -278,11 +300,42 @@ func TestRunBuildRequiresGoModule(t *testing.T) {
 	defer os.Chdir(old)
 	var buf bytes.Buffer
 	err = runBuild(filepath.Join(dir, "wisp.json"), nil, &buf)
-	if err == nil || !strings.Contains(err.Error(), "Go module") {
-		t.Fatalf("build outside module = %v", err)
+	if err == nil || !strings.Contains(err.Error(), "go mod") {
+		t.Fatalf("build without go = %v", err)
 	}
-	if err := runBuild(filepath.Join(dir, "wisp.json"), []string{"--nope"}, &buf); err == nil {
-		t.Fatal("unknown flag accepted")
+}
+
+func TestNeedsWispDependency(t *testing.T) {
+	t.Setenv("WISP_CONFIG", "")
+	dir := t.TempDir()
+	old, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(old)
+	if !needsWispDependency() {
+		t.Fatal("missing go.mod reported as having wisp")
+	}
+	if err := os.WriteFile("go.mod", []byte("module github.com/spa77k/wisp\n\ngo 1.27\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if needsWispDependency() {
+		t.Fatal("wisp module reported as needing wisp")
+	}
+	if err := os.WriteFile("go.mod", []byte("module example.com/app\n\ngo 1.27\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !needsWispDependency() {
+		t.Fatal("unrelated module reported as having wisp")
+	}
+	if err := os.WriteFile("go.mod", []byte("module example.com/app\n\ngo 1.27\n\nrequire github.com/spa77k/wisp v0.0.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if needsWispDependency() {
+		t.Fatal("module requiring wisp reported as needing wisp")
 	}
 }
 

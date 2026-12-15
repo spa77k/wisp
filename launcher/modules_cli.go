@@ -85,7 +85,7 @@ func moduleList(fc *FileConfig, out io.Writer) error {
 		fmt.Fprintf(tw, "%s\t-\tmissing\tnot compiled into this binary; run wisp build\n", ms.name)
 	}
 	for _, path := range fc.ExternalModules {
-		fmt.Fprintf(tw, "%s\t-\texternal\tnot enabled; add it with wisp module add (after wisp build)\n", path)
+		fmt.Fprintf(tw, "%s\t-\texternal\tnot compiled into this binary; run wisp build\n", path)
 	}
 	return tw.Flush()
 }

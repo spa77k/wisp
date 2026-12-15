@@ -98,9 +98,9 @@ Commands:
   module info <name>         Show a module's settings
   module enable <name>       Enable a module in wisp.json
   module disable <name>      Disable a module in wisp.json
-  module add <name|path>     Enable a bundled module or add an external Go module
+  module add <name|path>     Enable a registered module or add an external Go module
   module remove <name|path>  Disable a module or remove an external module
-  build [-o output]          Build a server with the bundled and external modules
+  build [-o output]          Build a server with the external modules in wisp.json
   version                    Show the supported Minecraft versions
 
 Environment variables override values from wisp.json.

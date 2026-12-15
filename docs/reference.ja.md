@@ -26,12 +26,12 @@
 | `RCON_PORT` | `25575` | RCON のポート |
 | `RCON_PASSWORD` | （空） | 空の間は RCON が無効です |
 | `LOG_DIR` | `logs` | ログのディレクトリ（Docker イメージでは `/data/logs`） |
-| `MODULES` | （なし） | 読み込むモジュールをカンマ区切りで。未設定なら既定で有効なモジュールを読み込む（同梱版には無し） |
+| `MODULES` | （なし） | 読み込むモジュールをカンマ区切りで。未設定なら既定で有効なモジュールを読み込む（既定では無し） |
 | `TZ` | （システム） | ログの時刻のタイムゾーン。タイムゾーンのデータは組み込み済みです |
 
 OP はホワイトリストに載っていなくても、いつでも入れます。
 
-`wisp.json` の `modules` はモジュール名から設定への対応表です。`modules` があればそのモジュールだけを動かし（`{}` なら0個）、無ければ `MODULES`、それも無ければ既定で有効なモジュールを使います（同梱版には無し）。設定は起動時に検査され、不明なモジュール名・設定名・型の違う値があるとエラーで止まります。
+`wisp.json` の `modules` はモジュール名から設定への対応表です。`modules` があればそのモジュールだけを動かし（`{}` なら0個）、無ければ `MODULES`、それも無ければ既定で有効なモジュールを使います（既定では無し）。設定は起動時に検査され、不明なモジュール名・設定名・型の違う値があるとエラーで止まります。
 
 ## モジュール、wisp.json、CLI
 
@@ -40,17 +40,24 @@ OP はホワイトリストに載っていなくても、いつでも入れま�
   "port": 25565,
   "modules": {
     "worldsave": { "dir": "world", "interval": 6000 },
-    "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true }
-  }
+    "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true },
+    "backup": { "backupDir": "backups", "interval": 6000, "keep": 10 }
+  },
+  "externalModules": [
+    "github.com/spa77k/wisp-modules/worldsave",
+    "github.com/spa77k/wisp-modules/blockupdate",
+    "github.com/spa77k/wisp-modules/backup"
+  ]
 }
 ```
 
-同梱モジュール：
+公式モジュール（別リポジトリ [`github.com/spa77k/wisp-modules`](https://github.com/spa77k/wisp-modules)）：
 
 | モジュール | 設定（既定値） | 補足 |
 | --- | --- | --- |
 | `worldsave` | `dir`（`world`）、`interval`（6000） | ブロック・看板・スポーン地点・時刻を `<dir>/world.json.gz` に保存。起動時に読み込み、自動保存がオンの間は `interval` ティックごと、`/save-all`、停止時に保存する。`interval` が `0` なら定期保存をしない |
 | `blockupdate` | `water`・`lava`・`gravity`・`crops`・`redstone`（すべて `true`） | 水と溶岩が最大7/3ブロック流れ、供給が無くなると乾く。砂と砂利が落ちる。小麦・ニンジン・ジャガイモ・ビートルート・ネザーウォート・カカオ・スイートベリー・サトウキビが育つ。ワイヤー・トーチ・レバー・ボタン・ランプが動く。このモジュールがある間はプレイヤーがブロックを設置・破壊できる。簡易版で、流体は空気にしか流れず、作物は光を無視し、ピストン・コンパレーター・リピーターなどは無い |
+| `backup` | `backupDir`（`backups`）、`interval`（6000）、`keep`（10） | 自動保存がオンの間は `interval` ティックごとに、ワールドのスナップショットを `<backupDir>/world-<日時>.json.gz`（`worldsave` と同じ形式）へ書き、`keep` 件だけ残す（`0` で全件）。OP は `/backup`、`/backup list`、`/rollback [名前]` を使える。復元の前に現在のワールドを `pre-restore` としてバックアップする。スナップショットはサーバーのメモリ上のワールドから作る |
 
 `wisp` はCLIも兼ねます。
 
@@ -58,14 +65,14 @@ OP はホワイトリストに載っていなくても、いつでも入れま�
 wisp [--config wisp.json] run                 # 省略時のコマンド
 wisp module list                              # 登録済みモジュールと状態
 wisp module info <名前>                       # 版・説明・設定項目
-wisp module enable <名前>                     # wisp.jsonで有効化（既定モジュールは残す）
+wisp module enable <名前>                     # wisp.jsonで有効化
 wisp module disable <名前>                    # wisp.jsonで無効化
-wisp module add <名前|import path>            # 同梱名なら有効化、パスなら外部モジュールを追加
+wisp module add <名前|import path>            # 登録済みの名前なら有効化、パスなら外部モジュールを追加
 wisp module remove <名前|import path>         # モジュールを無効化、または外部パスを削除
 wisp build [-o 出力]                          # 既定の出力は wisp-server
 ```
 
-外部モジュールはGoのモジュールです。`wisp module add <import path>` で `wisp.json` の `externalModules` に記録します。Goのモジュールがあるディレクトリ（wispリポジトリのチェックアウトなど）で `wisp build` を実行すると、`go get` で取得し、`github.com/spa77k/wisp/launcher`・同梱モジュール・外部パッケージを import する `main` を生成して `go build` します。できたモジュールは登録名で有効化します。モジュールは実行ファイルに組み込まれ、実行時に Go プラグイン・スクリプト・WASM を読み込む仕組みはありません。
+モジュールはすべてGoのモジュールで、公式のものは [`github.com/spa77k/wisp-modules`](https://github.com/spa77k/wisp-modules)（`worldsave`・`blockupdate`・`backup`）にあります。`wisp module add <import path>` で `wisp.json` の `externalModules` に記録します。`wisp build` は `go get` で wisp とモジュールを取得し、`github.com/spa77k/wisp/launcher` とモジュールを import する `main` を生成して `go build` します。Goのモジュールがあるディレクトリ（wispリポジトリのチェックアウトなど）ではそのモジュール内で、`go.mod` が無いディレクトリでは一時的なGoモジュールでビルドします。できたモジュールは登録名で有効化します。モジュールは実行ファイルに組み込まれ、実行時に Go プラグイン・スクリプト・WASM を読み込む仕組みはありません。
 
 ## コマンド
 

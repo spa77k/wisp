@@ -6,7 +6,7 @@ wisp 是用来运行 Go 小游戏的 Minecraft Java 版服务器。它负责玩�
 
 ## 什么情况下适合用 wisp
 
-如果每局可以从新世界开始，比如自定义竞技场或限时活动，可以把玩法写成 Go 模块，编译到 wisp 中。启用自带的 `worldsave` 和 `blockupdate` 模块，也可以做一个小型持久世界，带简单的水、岩浆、下落方块、作物和红石。如果需要加载 Paper 插件，请使用其他服务端。
+如果每局可以从新世界开始，比如自定义竞技场或限时活动，可以把玩法写成 Go 模块，编译到 wisp 中。wisp 本身是没有模块的空核心；使用另一仓库中的官方模块 [`github.com/spa77k/wisp-modules`](https://github.com/spa77k/wisp-modules)，可以添加小型持久世界（简单的水、岩浆、下落方块、作物和红石）以及备份。如果需要加载 Paper 插件，请使用其他服务端。
 
 ## 启动并确认能运行
 
@@ -26,7 +26,7 @@ docker logs wisp
 go run ./cmd/wisp
 ```
 
-日志出现 `Listening on` 后，连接 `localhost:25565`。自带程序默认不启用任何模块，所以世界是空的，直到你启用模块或添加自己的游戏。要试用自带模块，可用 `MODULES=worldsave,blockupdate go run ./cmd/wisp` 启动（Docker 中加 `-e MODULES=worldsave,blockupdate`，需要保留世界时再加 `-v wisp-world:/data/world`）。关闭时，Docker 用 `docker stop wisp`，Go 用 Ctrl+C。Go 启动方式会在所有网络接口监听；只在本机试玩时，请使用上面的 Docker 命令，或在防火墙中限制外部连接。
+日志出现 `Listening on` 后，连接 `localhost:25565`。自带程序是没有模块的空核心，所以在编译并启用模块或添加自己的游戏之前，世界是空的（见“模块、wisp.json 与 CLI”一节）。关闭时，Docker 用 `docker stop wisp`，Go 用 Ctrl+C。Go 启动方式会在所有网络接口监听；只在本机试玩时，请使用上面的 Docker 命令，或在防火墙中限制外部连接。
 
 ## 谁可以加入，重启后保留什么
 
@@ -36,7 +36,7 @@ go run ./cmd/wisp
 
 ## 常用设置和命令
 
-设置从 `wisp.json` 和环境变量读取（环境变量优先）。`SERVER_PORT` 默认为 `25565`，`MAX_PLAYERS` 默认为 `20`。`MODULES` 用逗号分隔已编译进服务端的模块名。未设置 `MODULES` 且 `wisp.json` 没有 `modules` 时，加载默认启用的模块（自带程序中没有）。
+设置从 `wisp.json` 和环境变量读取（环境变量优先）。`SERVER_PORT` 默认为 `25565`，`MAX_PLAYERS` 默认为 `20`。`MODULES` 用逗号分隔已编译进服务端的模块名。未设置 `MODULES` 且 `wisp.json` 没有 `modules` 时，加载默认启用的模块（默认为空）。
 
 玩家可使用 `/help`、`/list` 和 `/msg`。管理员还可以使用 `/say`、`/kick` 和 `/stop` 等命令。用于远程执行命令的 RCON 默认关闭，只有设置 `RCON_PASSWORD` 才会启用。RCON 会话拥有管理员权限，不要向公网开放该端口。
 
@@ -52,31 +52,41 @@ go run ./cmd/wisp
   "motd": "A Minecraft Server",
   "modules": {
     "worldsave": { "dir": "world", "interval": 6000 },
-    "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true }
-  }
+    "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true },
+    "backup": { "backupDir": "backups", "interval": 6000, "keep": 10 }
+  },
+  "externalModules": [
+    "github.com/spa77k/wisp-modules/worldsave",
+    "github.com/spa77k/wisp-modules/blockupdate",
+    "github.com/spa77k/wisp-modules/backup"
+  ]
 }
 ```
 
-`modules` 写成 `{}` 表示不加载任何模块；不写 `modules` 且没有 `MODULES` 时加载默认启用的模块（自带程序中没有）。键名是环境变量的驼峰形式（`maxPlayers`、`viewDistance`、`onlineMode`、`whitelist`、`ops`、`rconPort`、`rconPassword`、`logDir` 等）。
+`modules` 写成 `{}` 表示不加载任何模块；不写 `modules` 且没有 `MODULES` 时加载默认启用的模块（默认为空）。键名是环境变量的驼峰形式（`maxPlayers`、`viewDistance`、`onlineMode`、`whitelist`、`ops`、`rconPort`、`rconPassword`、`logDir` 等）。
 
 `wisp` 同时是模块和构建 CLI：
 
 ```sh
-wisp module list                  # 已注册模块及是否启用
-wisp module info blockupdate      # 说明、版本和设置项
-wisp module enable blockupdate    # 修改 wisp.json
-wisp module disable worldsave
-wisp module add example.com/mymod # 记录外部 Go 模块
-wisp module remove example.com/mymod
-wisp build -o wisp-server         # 用自带和外部模块重新构建
+wisp module add github.com/spa77k/wisp-modules/worldsave
+wisp module add github.com/spa77k/wisp-modules/blockupdate
+wisp module add github.com/spa77k/wisp-modules/backup
+wisp build -o wisp-server         # 获取模块并构建新程序
+./wisp-server module enable worldsave
+./wisp-server module enable blockupdate
+./wisp-server module enable backup
+./wisp-server module list         # 已注册模块及是否启用
+./wisp-server module info backup  # 说明、版本和设置项
+./wisp-server module remove github.com/spa77k/wisp-modules/backup
 ```
 
-自带模块：
+官方模块（另一仓库 [`spa77k/wisp-modules`](https://github.com/spa77k/wisp-modules)）：
 
 - **`worldsave`**：把方块、告示牌、出生点和时间保存到 `world/world.json.gz`，启动时读取；每隔 `interval`（默认 6000 刻）、执行 `/save-all` 和停止时保存。`/save-off` 暂停自动保存，`/save-on` 恢复；停止时仍会保存。
 - **`blockupdate`**：水与岩浆最多流 7/3 格，沙子和沙砾下落，小麦、胡萝卜、马铃薯、甜菜根、下界疣、可可、甜浆果和甘蔗生长，基本红石（线、红石火把、拉杆、按钮、红石灯）可用。启用期间也允许玩家放置和破坏方块。这是简化模型而非原版完整实现：液体只流入空气，没有活塞、比较器、中继器等。
+- **`backup`**：自动保存开启期间每隔 `interval` 刻把世界快照保存到 `<backupDir>/world-<时间>.json.gz`，只保留 `keep` 个；格式与 `worldsave` 相同。管理员可使用 `/backup`、`/backup list` 和 `/rollback [名称]`，回滚前会先把当前世界自动备份为 `pre-restore`。
 
-其余模块是 Go 模块。`wisp module add <import path>` 会把导入路径记录到 `wisp.json`；在含 Go 模块的目录（例如 wisp 仓库检出目录）运行 `wisp build`，即可将它与自带模块一起编译成新的可执行文件，然后用注册的名称执行 `wisp module enable <名称>`。模块是编译进去的，不支持运行时加载 Go 插件或 WASM。Docker 中要保留世界，可挂载卷，例如 `-v wisp-world:/data/world`。
+所有模块都是 Go 模块。`wisp module add <import path>` 会把导入路径记录到 `wisp.json` 的 `externalModules`；`wisp build` 用 `go get` 获取 wisp 和模块，生成导入 `github.com/spa77k/wisp/launcher` 与各模块的 `main`，再运行 `go build`。在 Go 模块目录（例如 wisp 仓库检出目录）中就在该模块内构建，否则使用临时 Go 模块构建。用注册的名称执行 `wisp module enable <名称>` 启用。模块是编译进去的，不支持运行时加载 Go 插件或 WASM。Docker 镜像只有空核心程序；要在 Docker 中保留世界，请使用编译了 `worldsave` 的程序并挂载卷，例如 `-v wisp-world:/data/world`。
 
 ## 把第一个 Go 模块编译进服务器
 
@@ -105,7 +115,7 @@ func init() { server.RegisterModule("pad", func() server.Module { return pad{} }
 func main() { launcher.Main() }
 ```
 
-先关掉自带的服务器，再运行下面的命令，连接 `localhost:25565`。如果出生在石头上，就说明模块已加载。
+先关掉正在运行的服务器，再运行下面的命令，连接 `localhost:25565`。如果出生在石头上，就说明模块已加载。
 
 ```sh
 MODULES=pad go run ./cmd/wisp-pad
@@ -140,7 +150,7 @@ go test ./...
 
 ## 无法启动或加入时怎么检查
 
-- **端口无法绑定：** 检查自带服务器或示例是否仍在运行。Go 可用 `SERVER_PORT=25566 go run ./cmd/wisp`，Docker 可使用 `-p 127.0.0.1:25566:25565`；连接时也用 `25566`。
+- **端口无法绑定：** 检查是否有其他服务器仍在运行。Go 可用 `SERVER_PORT=25566 go run ./cmd/wisp`，Docker 可使用 `-p 127.0.0.1:25566:25565`；连接时也用 `25566`。
 - **客户端版本不兼容：** 在客户端启动器确认是否使用上面列出的三个 Java 版版本之一。其他版本请参照技术文档中的协议转换说明，测试组合后再邀请玩家。
 - **提示需要 Velocity 或无法登录：** 启用了转发就通过代理加入；直接连接时，检查客户端是否已登录 Minecraft 账号。
 

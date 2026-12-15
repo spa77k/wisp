@@ -6,7 +6,7 @@ wisp is a Minecraft: Java Edition server for minigames you write in Go. It handl
 
 ## When to use wisp
 
-Choose wisp for a custom arena or event that can start from a fresh world each time, or enable the bundled `worldsave` and `blockupdate` modules for a small persistent world with simple fluids, falling blocks, crops and redstone. You compile its rules into the server as a Go module. If you need Paper plugins, use a different server.
+Choose wisp for a custom arena or event that can start from a fresh world each time; wisp itself is an empty core with no modules. Official modules in [`github.com/spa77k/wisp-modules`](https://github.com/spa77k/wisp-modules) add a small persistent world with simple fluids, falling blocks, crops and redstone, and backups. You compile its rules into the server as a Go module. If you need Paper plugins, use a different server.
 
 ## Run the server and verify it works
 
@@ -26,7 +26,7 @@ docker logs wisp
 go run ./cmd/wisp
 ```
 
-Wait for `Listening on` in the logs, then connect to `localhost:25565`. The bundled binary starts with no modules enabled, so the world is empty until you enable a module or add your own game. To try the bundled modules, run with `MODULES=worldsave,blockupdate go run ./cmd/wisp` (for Docker, add `-e MODULES=worldsave,blockupdate` and optionally `-v wisp-world:/data/world` to keep the world). Stop Docker with `docker stop wisp`, or press Ctrl+C for the Go process. The Go launcher listens on all interfaces; if you only want local access, use the Docker command above or restrict incoming access with your firewall.
+Wait for `Listening on` in the logs, then connect to `localhost:25565`. The bundled binary is the empty core with no modules, so the world stays empty until you compile in and enable a module or add your own game (see [Modules, wisp.json and the CLI](#modules-wispjson-and-the-cli)). Stop Docker with `docker stop wisp`, or press Ctrl+C for the Go process. The Go launcher listens on all interfaces; if you only want local access, use the Docker command above or restrict incoming access with your firewall.
 
 ## Choose who can join and what survives a restart
 
@@ -36,7 +36,7 @@ Wait for `Listening on` in the logs, then connect to `localhost:25565`. The bund
 
 ## Settings and commands to start with
 
-Settings come from `wisp.json` and environment variables (environment variables win). `SERVER_PORT` defaults to `25565` and `MAX_PLAYERS` to `20`. `MODULES` selects compiled modules by name, separated by commas; if neither `MODULES` nor `modules` in `wisp.json` is set, modules enabled by default are loaded (none in the bundled binary).
+Settings come from `wisp.json` and environment variables (environment variables win). `SERVER_PORT` defaults to `25565` and `MAX_PLAYERS` to `20`. `MODULES` selects compiled modules by name, separated by commas; if neither `MODULES` nor `modules` in `wisp.json` is set, modules enabled by default are loaded (none by default).
 
 Players can run `/help`, `/list` and `/msg`. Operators can also use commands such as `/say`, `/kick` and `/stop`. RCON is off unless `RCON_PASSWORD` is set; its sessions have operator permissions, so keep the RCON port off the public Internet.
 
@@ -52,31 +52,41 @@ Put a `wisp.json` in the working directory, or pass `--config <file>`. The file 
   "motd": "A Minecraft Server",
   "modules": {
     "worldsave": { "dir": "world", "interval": 6000 },
-    "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true }
-  }
+    "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true },
+    "backup": { "backupDir": "backups", "interval": 6000, "keep": 10 }
+  },
+  "externalModules": [
+    "github.com/spa77k/wisp-modules/worldsave",
+    "github.com/spa77k/wisp-modules/blockupdate",
+    "github.com/spa77k/wisp-modules/backup"
+  ]
 }
 ```
 
-A `modules` table with `{}` runs no modules; leaving `modules` out loads default-enabled modules unless `MODULES` is set (the bundled binary has none). Keys use the camelCase forms of the environment variables (`maxPlayers`, `viewDistance`, `onlineMode`, `whitelist`, `ops`, `rconPort`, `rconPassword`, `logDir`, and so on).
+A `modules` table with `{}` runs no modules; leaving `modules` out loads default-enabled modules unless `MODULES` is set (none by default). Keys use the camelCase forms of the environment variables (`maxPlayers`, `viewDistance`, `onlineMode`, `whitelist`, `ops`, `rconPort`, `rconPassword`, `logDir`, and so on).
 
 The `wisp` binary is also the module and build CLI:
 
 ```sh
-wisp module list                  # registered modules and whether they are enabled
-wisp module info blockupdate      # description, version and settings
-wisp module enable blockupdate    # edit wisp.json
-wisp module disable worldsave
-wisp module add example.com/mymod # record an external Go module
-wisp module remove example.com/mymod
-wisp build -o wisp-server         # rebuild with the bundled and external modules
+wisp module add github.com/spa77k/wisp-modules/worldsave
+wisp module add github.com/spa77k/wisp-modules/blockupdate
+wisp module add github.com/spa77k/wisp-modules/backup
+wisp build -o wisp-server         # fetch the modules and build a new binary
+./wisp-server module enable worldsave
+./wisp-server module enable blockupdate
+./wisp-server module enable backup
+./wisp-server module list         # registered modules and whether they are enabled
+./wisp-server module info backup  # description, version and settings
+./wisp-server module remove github.com/spa77k/wisp-modules/backup
 ```
 
-Bundled modules:
+Official modules (separate repository [`spa77k/wisp-modules`](https://github.com/spa77k/wisp-modules)):
 
 - **`worldsave`**: saves blocks, signs, spawn and time to `world/world.json.gz`, loads it at startup, saves periodically (`interval`, default 6000 ticks), on `/save-all` and on stop. `/save-off` pauses automatic saves and `/save-on` resumes them; stopping still saves.
 - **`blockupdate`**: water and lava flow up to 7 and 3 blocks, sand and gravel fall, wheat, carrots, potatoes, beetroots, nether wart, cocoa, sweet berries and sugar cane grow, and basic redstone works (wire, torches, levers, buttons, lamps). It also lets players place and break blocks while enabled. This is a simplified model, not vanilla parity: fluids only flow into air, and pistons, comparators, repeaters and other redstone parts are not implemented.
+- **`backup`**: saves world snapshots to `<backupDir>/world-<time>.json.gz` (same format as `worldsave`) every `interval` ticks while automatic saving is on and keeps `keep` of them. Operators can run `/backup`, `/backup list` and `/rollback [name]`; a rollback first saves the current world as a `pre-restore` backup.
 
-Modules that are not bundled are Go modules. `wisp module add <import-path>` records the import path in `wisp.json`; run `wisp build` from a Go module directory (such as the wisp repository) to compile them with the bundled modules into a new binary, then enable the module by its registered name with `wisp module enable <name>`. Modules are compiled in; there is no runtime loading of Go plugins or WASM. For Docker, mount a volume to keep the saved world, for example `-v wisp-world:/data/world`.
+Every module is a Go module. `wisp module add <import-path>` records the path in `externalModules` in `wisp.json`; `wisp build` fetches the modules and wisp with `go get`, generates a `main` package importing `github.com/spa77k/wisp/launcher` and the modules, and runs `go build`. Inside a Go module directory (such as a checkout of the wisp repository) it builds in that module; elsewhere it uses a temporary Go module. Enable the compiled modules by their registered name with `wisp module enable <name>`. Modules are compiled in; there is no runtime loading of Go plugins or WASM. The Docker image contains only the empty core binary; for a saved world in Docker, run a binary built with `worldsave` and mount a volume such as `-v wisp-world:/data/world`.
 
 ## Compile your first Go module
 
@@ -105,7 +115,7 @@ func init() { server.RegisterModule("pad", func() server.Module { return pad{} }
 func main() { launcher.Main() }
 ```
 
-Stop the bundled server first, then run this command. Join at `localhost:25565`; you should spawn on the stone block.
+Stop the running server first, then run this command. Join at `localhost:25565`; you should spawn on the stone block.
 
 ```sh
 MODULES=pad go run ./cmd/wisp-pad
@@ -140,7 +150,7 @@ go test ./...
 
 ## Troubleshoot startup or joining
 
-- **Cannot bind the game port:** check whether the bundled or example server is still running. For Go, try `SERVER_PORT=25566 go run ./cmd/wisp`. For Docker, use `-p 127.0.0.1:25566:25565` and join on port `25566`.
+- **Cannot bind the game port:** check whether another server is still running. For Go, try `SERVER_PORT=25566 go run ./cmd/wisp`. For Docker, use `-p 127.0.0.1:25566:25565` and join on port `25566`.
 - **Incompatible client:** compare the version in the client launcher with the three supported Java versions above. For other versions, see protocol translation in the technical reference; verify the combination before inviting players.
 - **Velocity is required or login fails:** join through the proxy if forwarding is configured; for a direct server, check that the client has signed in to its Minecraft account.
 

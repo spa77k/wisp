@@ -26,12 +26,12 @@ Settings are read from `wisp.json` in the working directory (or the file passed 
 | `RCON_PORT` | `25575` | RCON port |
 | `RCON_PASSWORD` | (empty) | RCON is off while this is empty |
 | `LOG_DIR` | `logs` | Log directory (`/data/logs` in the Docker image) |
-| `MODULES` | (none) | Comma-separated modules to load. When unset, modules enabled by default are loaded (none in the bundled binary) |
+| `MODULES` | (none) | Comma-separated modules to load. When unset, modules enabled by default are loaded (none by default) |
 | `TZ` | (system) | Time zone for log timestamps. Time zone data is built in |
 
 Operators can always join, even when they are not on the whitelist.
 
-In `wisp.json`, `modules` maps module names to their settings. When `modules` is present, only those modules run (`{}` runs none); when it is absent, `MODULES` or the default-enabled modules (none in the bundled binary) are used. Settings are validated when the server starts: an unknown module, unknown setting or wrong value type stops startup with an error.
+In `wisp.json`, `modules` maps module names to their settings. When `modules` is present, only those modules run (`{}` runs none); when it is absent, `MODULES` or the default-enabled modules (none by default) are used. Settings are validated when the server starts: an unknown module, unknown setting or wrong value type stops startup with an error.
 
 ## Modules, wisp.json and the CLI
 
@@ -40,17 +40,24 @@ In `wisp.json`, `modules` maps module names to their settings. When `modules` is
   "port": 25565,
   "modules": {
     "worldsave": { "dir": "world", "interval": 6000 },
-    "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true }
-  }
+    "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true },
+    "backup": { "backupDir": "backups", "interval": 6000, "keep": 10 }
+  },
+  "externalModules": [
+    "github.com/spa77k/wisp-modules/worldsave",
+    "github.com/spa77k/wisp-modules/blockupdate",
+    "github.com/spa77k/wisp-modules/backup"
+  ]
 }
 ```
 
-Bundled modules:
+Official modules (separate repository [`github.com/spa77k/wisp-modules`](https://github.com/spa77k/wisp-modules)):
 
 | Module | Settings (default) | Notes |
 | --- | --- | --- |
 | `worldsave` | `dir` (`world`), `interval` (6000) | Saves blocks, signs, spawn and time to `<dir>/world.json.gz`. Loads at startup; saves every `interval` ticks while automatic saving is on, on `/save-all` and on stop. `interval` `0` turns periodic saving off |
 | `blockupdate` | `water`, `lava`, `gravity`, `crops`, `redstone` (all `true`) | Water/lava flow up to 7/3 blocks and dry up without a source; sand and gravel fall; wheat, carrots, potatoes, beetroots, nether wart, cocoa, sweet berries and sugar cane grow; wire, torches, levers, buttons and lamps work. Players can place and break blocks while this module is loaded. Simplified: fluids flow only into air, crops ignore light, and there are no pistons, comparators, repeaters or other components |
+| `backup` | `backupDir` (`backups`), `interval` (6000), `keep` (10) | Writes world snapshots to `<backupDir>/world-<time>.json.gz` (same format as `worldsave`) every `interval` ticks while automatic saving is on, keeping `keep` files (`0` keeps all). Operators get `/backup`, `/backup list` and `/rollback [name]`; a rollback first saves the current world as a `pre-restore` backup. Snapshots use the server's in-memory world |
 
 The `wisp` binary is also a CLI:
 
@@ -58,14 +65,14 @@ The `wisp` binary is also a CLI:
 wisp [--config wisp.json] run                 # default command
 wisp module list                              # registered modules and their state
 wisp module info <name>                       # version, description and settings
-wisp module enable <name>                     # enables in wisp.json (keeps default modules)
+wisp module enable <name>                     # enables in wisp.json
 wisp module disable <name>                    # disables in wisp.json
-wisp module add <name|import-path>            # bundled name enables; import path adds an external module
+wisp module add <name|import-path>            # registered name enables; import path adds an external module
 wisp module remove <name|import-path>         # disables a module or removes an external import
 wisp build [-o output]                        # default output: wisp-server
 ```
 
-External modules are Go modules. `wisp module add <import-path>` records the path in `externalModules` in `wisp.json`. Running `wisp build` in a Go module directory (such as a checkout of the wisp repository) fetches those modules with `go get`, generates a `main` package importing `github.com/spa77k/wisp/launcher`, the bundled module packages and the external packages, and runs `go build`. Enable the resulting modules by their registered name. Modules are compiled into the binary; wisp does not load Go plugins, scripts or WASM at runtime.
+Every module is a Go module; the official ones live in [`github.com/spa77k/wisp-modules`](https://github.com/spa77k/wisp-modules) (`worldsave`, `blockupdate`, `backup`). `wisp module add <import-path>` records the path in `externalModules` in `wisp.json`. `wisp build` fetches wisp and those modules with `go get`, generates a `main` package importing `github.com/spa77k/wisp/launcher` and the modules, and runs `go build`. Inside a Go module directory (such as a checkout of the wisp repository) it builds in that module; in a directory without `go.mod` it creates a temporary Go module. Enable the resulting modules by their registered name. Modules are compiled into the binary; wisp does not load Go plugins, scripts or WASM at runtime.
 
 ## Commands
 

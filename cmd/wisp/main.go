@@ -1,11 +1,8 @@
-// Command wisp runs the server with the bundled modules and is also the module/build CLI.
-// Settings are read from wisp.json and environment variables (see the launcher package).
+// Command wisp runs the empty server core with no modules compiled in and is also the
+// module and build CLI. Settings are read from wisp.json and environment variables (see the
+// launcher package). Add modules to the binary with wisp module add and wisp build.
 package main
 
-import (
-	"github.com/spa77k/wisp/launcher"
-	_ "github.com/spa77k/wisp/modules/blockupdate"
-	_ "github.com/spa77k/wisp/modules/worldsave"
-)
+import "github.com/spa77k/wisp/launcher"
 
 func main() { launcher.Main() }

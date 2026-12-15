@@ -6,7 +6,7 @@ wisp는 Go로 작성한 미니게임을 실행하는 Minecraft: Java Edition 서
 
 ## 어떤 서버에 적합한가요?
 
-매번 처음 상태에서 시작해도 되는 미니게임이나 이벤트를 운영할 때 적합합니다. 함께 제공되는 `worldsave`, `blockupdate` 모듈을 켜면 간단한 물·용암, 떨어지는 블록, 작물, 레드스톤이 있는 작은 영구 월드로도 쓸 수 있습니다. 규칙을 Go 모듈로 작성해서 서버에 포함합니다. Paper 플러그인을 쓰려면 다른 서버를 선택하세요.
+매번 처음 상태에서 시작해도 되는 미니게임이나 이벤트를 운영할 때 적합합니다. wisp 자체는 모듈이 없는 빈 코어입니다. 별도 저장소의 공식 모듈 [`github.com/spa77k/wisp-modules`](https://github.com/spa77k/wisp-modules)을 쓰면 간단한 물·용암, 떨어지는 블록, 작물, 레드스톤이 있는 작은 영구 월드와 백업도 추가할 수 있습니다. 규칙을 Go 모듈로 작성해서 서버에 포함합니다. Paper 플러그인을 쓰려면 다른 서버를 선택하세요.
 
 ## 실행하고 동작 확인하기
 
@@ -26,7 +26,7 @@ docker logs wisp
 go run ./cmd/wisp
 ```
 
-로그에 `Listening on`이 나오면 `localhost:25565`로 접속합니다. 기본 실행 파일은 모듈이 꺼진 상태로 시작하므로 모듈을 켜거나 직접 게임을 추가하기 전까지 월드가 비어 있습니다. 함께 제공되는 모듈을 써 보려면 `MODULES=worldsave,blockupdate go run ./cmd/wisp`로 실행합니다(Docker에서는 `-e MODULES=worldsave,blockupdate`, 월드를 유지하려면 `-v wisp-world:/data/world`도 추가). 종료하려면 Docker는 `docker stop wisp`, Go는 Ctrl+C를 사용합니다. Go 실행기는 모든 네트워크 인터페이스에서 연결을 받습니다. 로컬에서만 쓰려면 위의 Docker 명령으로 실행하거나 방화벽에서 외부 접속을 막으세요.
+로그에 `Listening on`이 나오면 `localhost:25565`로 접속합니다. 기본 실행 파일은 모듈이 없는 빈 코어이므로 모듈을 포함해 켜거나 직접 게임을 추가하기 전까지 월드가 비어 있습니다("모듈, wisp.json, CLI" 절 참고). 종료하려면 Docker는 `docker stop wisp`, Go는 Ctrl+C를 사용합니다. Go 실행기는 모든 네트워크 인터페이스에서 연결을 받으므로 로컬에서만 쓰려면 위의 Docker 명령으로 실행하거나 방화벽에서 외부 접속을 막으세요.
 
 ## 접속 인증과 재시작 후 남는 설정
 
@@ -52,31 +52,41 @@ go run ./cmd/wisp
   "motd": "A Minecraft Server",
   "modules": {
     "worldsave": { "dir": "world", "interval": 6000 },
-    "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true }
-  }
+    "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true },
+    "backup": { "backupDir": "backups", "interval": 6000, "keep": 10 }
+  },
+  "externalModules": [
+    "github.com/spa77k/wisp-modules/worldsave",
+    "github.com/spa77k/wisp-modules/blockupdate",
+    "github.com/spa77k/wisp-modules/backup"
+  ]
 }
 ```
 
-`modules`를 `{}`로 하면 모듈 없이 실행합니다. `modules`를 적지 않으면 `MODULES`가 없는 한 기본으로 활성화된 모듈을 불러옵니다(기본 실행 파일에는 없음). 키는 환경 변수의 카멜 케이스 형태입니다(`maxPlayers`, `viewDistance`, `onlineMode`, `whitelist`, `ops`, `rconPort`, `rconPassword`, `logDir` 등).
+`modules`를 `{}`로 하면 모듈 없이 실행합니다. `modules`를 적지 않으면 `MODULES`가 없는 한 기본으로 활성화된 모듈을 불러옵니다(기본값은 없음). 키는 환경 변수의 카멜 케이스 형태입니다(`maxPlayers`, `viewDistance`, `onlineMode`, `whitelist`, `ops`, `rconPort`, `rconPassword`, `logDir` 등).
 
 `wisp`는 모듈과 빌드 CLI도 겸합니다.
 
 ```sh
-wisp module list                  # 등록된 모듈과 활성화 여부
-wisp module info blockupdate      # 설명·버전·설정 항목
-wisp module enable blockupdate    # wisp.json 수정
-wisp module disable worldsave
-wisp module add example.com/mymod # 외부 Go 모듈 기록
-wisp module remove example.com/mymod
-wisp build -o wisp-server         # 기본 포함·외부 모듈로 다시 빌드
+wisp module add github.com/spa77k/wisp-modules/worldsave
+wisp module add github.com/spa77k/wisp-modules/blockupdate
+wisp module add github.com/spa77k/wisp-modules/backup
+wisp build -o wisp-server         # 모듈을 받아 새 실행 파일 빌드
+./wisp-server module enable worldsave
+./wisp-server module enable blockupdate
+./wisp-server module enable backup
+./wisp-server module list         # 등록된 모듈과 활성화 여부
+./wisp-server module info backup  # 설명·버전·설정 항목
+./wisp-server module remove github.com/spa77k/wisp-modules/backup
 ```
 
-함께 제공되는 모듈:
+공식 모듈(별도 저장소 [`spa77k/wisp-modules`](https://github.com/spa77k/wisp-modules)):
 
 - **`worldsave`**: 블록·표지판·스폰 위치·시간을 `world/world.json.gz`에 저장하고 시작할 때 읽습니다. `interval`(기본 6000틱)마다, `/save-all`, 종료 시 저장합니다. `/save-off`는 자동 저장을 멈추고 `/save-on`은 다시 켜며 종료 시에는 저장합니다.
 - **`blockupdate`**: 물과 용암이 최대 7/3블록 흐르고, 모래와 자갈이 떨어지고, 밀·당근·감자·비트·네더 사마귀·카카오·스위트 베리·사탕수수가 자라며, 기본 레드스톤(와이어·횃불·레버·버튼·램프)이 동작합니다. 켜져 있는 동안 플레이어의 블록 설치·파괴도 가능합니다. 바닐라를 완전히 재현한 것이 아닌 간단한 모델로, 유체는 공기에만 흐르고 피스톤·비교기·중계기 등은 없습니다.
+- **`backup`**: 자동 저장이 켜져 있는 동안 `interval`틱마다 월드 스냅샷을 `<backupDir>/world-<시각>.json.gz`에 저장하고 `keep`개만 남깁니다. 형식은 `worldsave`와 같습니다. 관리자는 `/backup`, `/backup list`, `/rollback [이름]`을 쓸 수 있으며 복원 전에 현재 월드를 `pre-restore`로 자동 백업합니다.
 
-함께 제공하지 않는 모듈은 Go 모듈입니다. `wisp module add <import path>`로 `wisp.json`에 경로를 기록하고 Go 모듈이 있는 디렉터리(wisp 저장소 체크아웃 등)에서 `wisp build`를 실행하면 기본 모듈과 함께 새 실행 파일에 포함됩니다. 그다음 등록된 이름으로 `wisp module enable <이름>`을 실행합니다. 실행 중 동적 로딩은 없으며 Go 플러그인이나 WASM을 읽지 않습니다. Docker에서 월드를 유지하려면 `-v wisp-world:/data/world`처럼 볼륨을 붙이세요.
+모든 모듈은 Go 모듈입니다. `wisp module add <import path>`로 `wisp.json`의 `externalModules`에 경로를 기록하고, `wisp build`가 `go get`으로 wisp와 모듈을 받아 `github.com/spa77k/wisp/launcher`와 모듈을 import하는 `main`을 생성한 뒤 `go build`합니다. Go 모듈 디렉터리(wisp 저장소 체크아웃 등)에서는 그 모듈 안에서, 그 밖에서는 임시 Go 모듈에서 빌드합니다. 포함한 모듈은 등록된 이름으로 `wisp module enable <이름>`을 실행해 켭니다. 실행 중 동적 로딩은 없으며 Go 플러그인이나 WASM을 읽지 않습니다. Docker 이미지는 빈 코어 실행 파일만 있으므로 Docker에서 월드를 유지하려면 `worldsave`를 포함한 실행 파일을 쓰고 `-v wisp-world:/data/world`처럼 볼륨을 붙이세요.
 
 ## 첫 Go 모듈을 서버에 포함하기
 
@@ -105,7 +115,7 @@ func init() { server.RegisterModule("pad", func() server.Module { return pad{} }
 func main() { launcher.Main() }
 ```
 
-기본 서버를 종료하고 아래 명령을 실행한 후 `localhost:25565`에 접속합니다. 돌 블록 위에서 시작하면 모듈이 로드된 것입니다.
+실행 중인 서버를 종료하고 아래 명령을 실행한 후 `localhost:25565`에 접속합니다. 돌 블록 위에서 시작하면 모듈이 로드된 것입니다.
 
 ```sh
 MODULES=pad go run ./cmd/wisp-pad
@@ -140,7 +150,7 @@ go test ./...
 
 ## 실행하거나 접속할 수 없을 때
 
-- **포트를 열 수 없음:** 먼저 기본 서버나 예제 서버가 아직 실행 중인지 확인합니다. Go는 `SERVER_PORT=25566 go run ./cmd/wisp`, Docker는 `-p 127.0.0.1:25566:25565`로 바꾸고 `25566` 포트로 접속합니다.
+- **포트를 열 수 없음:** 먼저 다른 서버가 아직 실행 중인지 확인합니다. Go는 `SERVER_PORT=25566 go run ./cmd/wisp`, Docker는 `-p 127.0.0.1:25566:25565`로 바꾸고 `25566` 포트로 접속합니다.
 - **클라이언트 버전 불일치:** 클라이언트 실행 설정에서 위의 Minecraft Java 에디션 버전 세 가지 중 하나인지 확인합니다. 다른 버전을 쓰려면 기술 문서의 프로토콜 변환 항목을 읽고 접속을 시험한 뒤 플레이어를 초대하세요.
 - **Velocity가 필요하다고 나오거나 로그인 실패:** 전달을 설정했다면 프록시로 접속합니다. 직접 접속이라면 클라이언트에서 Minecraft 계정에 로그인되어 있는지 확인합니다.
 
