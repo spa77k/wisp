@@ -6,7 +6,7 @@ wisp 是用来运行 Go 小游戏的 Minecraft Java 版服务器。它负责玩�
 
 ## 什么情况下适合用 wisp
 
-如果每局可以从新世界开始，比如自定义竞技场或限时活动，可以把玩法写成 Go 模块，编译到 wisp 中。wisp 本身是没有模块的空核心；使用另一仓库中的官方模块 [`github.com/spa77k/wisp-modules`](https://github.com/spa77k/wisp-modules)，可以添加小型持久世界（简单的水、岩浆、下落方块、作物和红石）以及备份。如果需要加载 Paper 插件，请使用其他服务端。
+如果每局可以从新世界开始，比如自定义竞技场或限时活动，可以把玩法写成 Go 模块，编译到 wisp 中。wisp 本身是没有模块的空核心。如果需要加载 Paper 插件，请使用其他服务端。
 
 ## 启动并确认能运行
 
@@ -32,7 +32,7 @@ go run ./cmd/wisp
 
 - **直接连接：** 保留默认的 `ONLINE_MODE=true`，由 Mojang 验证账号。`ONLINE_MODE=false` 不验证玩家名称，只适合隔离测试。
 - **通过 Velocity 连接：** 启用 modern forwarding，并在两端设置相同密钥。配置 `VELOCITY_FORWARDING_SECRET` 后，服务器会拒绝客户端直连。
-- **重启后：** 没有保存模块时，世界及运行时修改的白名单、管理员列表不会保存。启用 `worldsave` 后，方块、告示牌、出生点和时间会保存到 `world/world.json.gz`，并在启动时读取；`save-all` 会保存世界。需要每次使用同一份名单时，在启动前（或在 `wisp.json` 中）设置 `WHITELIST` 和 `OPS`。
+- **重启后：** wisp 本身不保存世界；没有负责保存的模块时，世界以及运行时修改的白名单、管理员列表不会保存。需要每次使用同一份名单时，在启动前（或在 `wisp.json` 中）设置 `WHITELIST` 和 `OPS`。
 
 ## 常用设置和命令
 
@@ -51,14 +51,10 @@ go run ./cmd/wisp
   "port": 25565,
   "motd": "A Minecraft Server",
   "modules": {
-    "worldsave": { "dir": "world", "interval": 6000 },
-    "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true },
-    "backup": { "backupDir": "backups", "interval": 6000, "keep": 10 }
+    "mygame": { "arena": "spawn" }
   },
   "externalModules": [
-    "github.com/spa77k/wisp-modules/worldsave",
-    "github.com/spa77k/wisp-modules/blockupdate",
-    "github.com/spa77k/wisp-modules/backup"
+    "example.com/wisp-mygame"
   ]
 }
 ```
@@ -68,25 +64,15 @@ go run ./cmd/wisp
 `wisp` 同时是模块和构建 CLI：
 
 ```sh
-wisp module add github.com/spa77k/wisp-modules/worldsave
-wisp module add github.com/spa77k/wisp-modules/blockupdate
-wisp module add github.com/spa77k/wisp-modules/backup
+wisp module add example.com/wisp-mygame
 wisp build -o wisp-server         # 获取模块并构建新程序
-./wisp-server module enable worldsave
-./wisp-server module enable blockupdate
-./wisp-server module enable backup
+./wisp-server module enable mygame
 ./wisp-server module list         # 已注册模块及是否启用
-./wisp-server module info backup  # 说明、版本和设置项
-./wisp-server module remove github.com/spa77k/wisp-modules/backup
+./wisp-server module info mygame  # 说明、版本和设置项
+./wisp-server module remove example.com/wisp-mygame
 ```
 
-官方模块（另一仓库 [`spa77k/wisp-modules`](https://github.com/spa77k/wisp-modules)）：
-
-- **`worldsave`**：把方块、告示牌、出生点和时间保存到 `world/world.json.gz`，启动时读取；每隔 `interval`（默认 6000 刻）、执行 `/save-all` 和停止时保存。`/save-off` 暂停自动保存，`/save-on` 恢复；停止时仍会保存。
-- **`blockupdate`**：原版风格的方块更新。水和岩浆会流动、下落、干涸，并支持水源生成、含水方块以及水与岩浆的反应（黑曜石、圆石、石头）。沙子、红沙、沙砾、可疑的沙子/沙砾、混凝土粉末和铁砧会下落，混凝土粉末遇水会固化。作物会考虑耕地、光照和水分生长（小麦、胡萝卜、马铃薯、甜菜根、火把花、瓶子草、南瓜/西瓜茎、下界疣、可可、甜浆果、甘蔗、仙人掌、竹子、海带、藤蔓等），并支持骨粉、耕地干燥、树叶枯萎、草方块蔓延、冰融化、铜氧化和火。火把、告示牌、按钮、拉杆、压力板、门、铁轨、作物、花、树苗等失去支撑时会掉落，栅栏、墙和玻璃板的连接形状也会更新。红石支持线路强度/衰减/连接、火把反相与燃尽、拉杆、按钮、压力板、中继器延迟与锁定、比较器比较/减法、侦测器、红石灯、阳光探测器、标靶、铜灯、发射器/投掷器触发、门/活板门/栅栏门以及 TNT 点燃。活塞支持推动/拉动、12 格上限、粘性方块和不可推动方块。启用期间玩家可以放置、破坏方块并使用水桶、骨粉和打火石。方块实体与物品栏、树苗长成树木以及 TNT 爆炸破坏方块尚未实现。
-- **`backup`**：自动保存开启期间每隔 `interval` 刻把世界快照保存到 `<backupDir>/world-<时间>.json.gz`，只保留 `keep` 个；格式与 `worldsave` 相同。管理员可使用 `/backup`、`/backup list` 和 `/rollback [名称]`，回滚前会先把当前世界自动备份为 `pre-restore`。
-
-所有模块都是 Go 模块。`wisp module add <import path>` 会把导入路径记录到 `wisp.json` 的 `externalModules`；`wisp build` 用 `go get` 获取 wisp 和模块，生成导入 `github.com/spa77k/wisp/launcher` 与各模块的 `main`，再运行 `go build`。在 Go 模块目录（例如 wisp 仓库检出目录）中就在该模块内构建，否则使用临时 Go 模块构建。用注册的名称执行 `wisp module enable <名称>` 启用。模块是编译进去的，不支持运行时加载 Go 插件或 WASM。Docker 镜像只有空核心程序；要在 Docker 中保留世界，请使用编译了 `worldsave` 的程序并挂载卷，例如 `-v wisp-world:/data/world`。
+所有模块都是 Go 模块。`wisp module add <import path>` 会把导入路径记录到 `wisp.json` 的 `externalModules`；`wisp build` 用 `go get` 获取 wisp 和模块，生成导入 `github.com/spa77k/wisp/launcher` 与各模块的 `main`，再运行 `go build`。在 Go 模块目录（例如 wisp 仓库检出目录）中就在该模块内构建，否则使用临时 Go 模块构建。用注册的名称执行 `wisp module enable <名称>` 启用。模块是编译进去的，不支持运行时加载 Go 插件或 WASM。Docker 镜像只有空核心程序；要在 Docker 中保留数据，请使用编译了保存模块的程序并挂载卷。
 
 ## 把第一个 Go 模块编译进服务器
 

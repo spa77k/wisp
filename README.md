@@ -6,7 +6,7 @@ wisp is a Minecraft: Java Edition server for minigames you write in Go. It handl
 
 ## When to use wisp
 
-Choose wisp for a custom arena or event that can start from a fresh world each time; wisp itself is an empty core with no modules. Official modules in [`github.com/spa77k/wisp-modules`](https://github.com/spa77k/wisp-modules) add a small persistent world with simple fluids, falling blocks, crops and redstone, and backups. You compile its rules into the server as a Go module. If you need Paper plugins, use a different server.
+Choose wisp for a custom arena or event that can start from a fresh world each time; wisp itself is an empty core with no modules. You write your game as a Go module and compile it into the server. If you need Paper plugins, use a different server.
 
 ## Run the server and verify it works
 
@@ -32,7 +32,7 @@ Wait for `Listening on` in the logs, then connect to `localhost:25565`. The bund
 
 - **Direct connections:** leave `ONLINE_MODE=true` (the default) for Mojang account verification. `ONLINE_MODE=false` accepts unverified names; keep that for an isolated test.
 - **Behind Velocity:** use modern forwarding and set the same secret on both sides. Configuring `VELOCITY_FORWARDING_SECRET` rejects direct client connections.
-- **After restart:** without a save module nothing is saved: the overworld, runtime whitelist and operator list are lost. With the `worldsave` module enabled, blocks, signs, spawn and time of day are saved to `world/world.json.gz` and loaded at startup; `save-all` writes the world. Set `WHITELIST` and `OPS` at startup (or in `wisp.json`) if you need the same lists on each run.
+- **After restart:** wisp does not save the world on its own: the overworld, runtime whitelist and operator list are lost unless a module you write saves them. Set `WHITELIST` and `OPS` at startup (or in `wisp.json`) if you need the same lists on each run.
 
 ## Settings and commands to start with
 
@@ -51,14 +51,10 @@ Put a `wisp.json` in the working directory, or pass `--config <file>`. The file 
   "port": 25565,
   "motd": "A Minecraft Server",
   "modules": {
-    "worldsave": { "dir": "world", "interval": 6000 },
-    "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true },
-    "backup": { "backupDir": "backups", "interval": 6000, "keep": 10 }
+    "mygame": { "arena": "spawn" }
   },
   "externalModules": [
-    "github.com/spa77k/wisp-modules/worldsave",
-    "github.com/spa77k/wisp-modules/blockupdate",
-    "github.com/spa77k/wisp-modules/backup"
+    "example.com/wisp-mygame"
   ]
 }
 ```
@@ -68,25 +64,15 @@ A `modules` table with `{}` runs no modules; leaving `modules` out loads default
 The `wisp` binary is also the module and build CLI:
 
 ```sh
-wisp module add github.com/spa77k/wisp-modules/worldsave
-wisp module add github.com/spa77k/wisp-modules/blockupdate
-wisp module add github.com/spa77k/wisp-modules/backup
+wisp module add example.com/wisp-mygame
 wisp build -o wisp-server         # fetch the modules and build a new binary
-./wisp-server module enable worldsave
-./wisp-server module enable blockupdate
-./wisp-server module enable backup
+./wisp-server module enable mygame
 ./wisp-server module list         # registered modules and whether they are enabled
-./wisp-server module info backup  # description, version and settings
-./wisp-server module remove github.com/spa77k/wisp-modules/backup
+./wisp-server module info mygame  # description, version and settings
+./wisp-server module remove example.com/wisp-mygame
 ```
 
-Official modules (separate repository [`spa77k/wisp-modules`](https://github.com/spa77k/wisp-modules)):
-
-- **`worldsave`**: saves blocks, signs, spawn and time to `world/world.json.gz`, loads it at startup, saves periodically (`interval`, default 6000 ticks), on `/save-all` and on stop. `/save-off` pauses automatic saves and `/save-on` resumes them; stopping still saves.
-- **`blockupdate`**: vanilla-style block updates. Water and lava flow, fall, dry up, form water sources, fill waterlogged blocks and react with each other (obsidian, cobblestone, stone). Sand, red sand, gravel, suspicious sand/gravel, concrete powder and anvils fall; concrete powder hardens in water. Crops grow with farmland, light and moisture rules (wheat, carrots, potatoes, beetroots, torchflower, pitcher crop, pumpkin/melon stems, nether wart, cocoa, sweet berries, sugar cane, cactus, bamboo, kelp, vines and more), with bone meal, farmland drying, leaf decay, grass spread, ice melting, copper oxidation and fire. Unsupported blocks and fences, walls and panes update their shapes. Redstone covers wire strength/decay/connections, torches with burnout, levers, buttons, pressure plates, repeater delays/locking, comparators (compare/subtract), observers, lamps, daylight detectors, targets, copper bulbs, dispenser/dropper triggers, doors/trapdoors/fence gates and TNT ignition. Pistons push and pull with the 12-block limit, sticky blocks and immovable blocks. Players can place and break blocks and use buckets, bone meal and flint and steel while enabled. Block entities and inventories (chests, hoppers, dispensers' items), sapling tree growth and TNT block destruction are not implemented.
-- **`backup`**: saves world snapshots to `<backupDir>/world-<time>.json.gz` (same format as `worldsave`) every `interval` ticks while automatic saving is on and keeps `keep` of them. Operators can run `/backup`, `/backup list` and `/rollback [name]`; a rollback first saves the current world as a `pre-restore` backup.
-
-Every module is a Go module. `wisp module add <import-path>` records the path in `externalModules` in `wisp.json`; `wisp build` fetches the modules and wisp with `go get`, generates a `main` package importing `github.com/spa77k/wisp/launcher` and the modules, and runs `go build`. Inside a Go module directory (such as a checkout of the wisp repository) it builds in that module; elsewhere it uses a temporary Go module. Enable the compiled modules by their registered name with `wisp module enable <name>`. Modules are compiled in; there is no runtime loading of Go plugins or WASM. The Docker image contains only the empty core binary; for a saved world in Docker, run a binary built with `worldsave` and mount a volume such as `-v wisp-world:/data/world`.
+Every module is a Go module. `wisp module add <import-path>` records the path in `externalModules` in `wisp.json`; `wisp build` fetches the modules and wisp with `go get`, generates a `main` package importing `github.com/spa77k/wisp/launcher` and the modules, and runs `go build`. Inside a Go module directory (such as a checkout of the wisp repository) it builds in that module; elsewhere it uses a temporary Go module. Enable the compiled modules by their registered name with `wisp module enable <name>`. Modules are compiled in; there is no runtime loading of Go plugins or WASM. The Docker image contains only the empty core binary; to keep data in Docker, build a binary with a module that saves it and mount a volume.
 
 ## Compile your first Go module
 

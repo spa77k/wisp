@@ -39,25 +39,13 @@ OP はホワイトリストに載っていなくても、いつでも入れま�
 {
   "port": 25565,
   "modules": {
-    "worldsave": { "dir": "world", "interval": 6000 },
-    "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true },
-    "backup": { "backupDir": "backups", "interval": 6000, "keep": 10 }
+    "mygame": { "arena": "spawn" }
   },
   "externalModules": [
-    "github.com/spa77k/wisp-modules/worldsave",
-    "github.com/spa77k/wisp-modules/blockupdate",
-    "github.com/spa77k/wisp-modules/backup"
+    "example.com/wisp-mygame"
   ]
 }
 ```
-
-公式モジュール（別リポジトリ [`github.com/spa77k/wisp-modules`](https://github.com/spa77k/wisp-modules)）：
-
-| モジュール | 設定（既定値） | 補足 |
-| --- | --- | --- |
-| `worldsave` | `dir`（`world`）、`interval`（6000） | ブロック・看板・スポーン地点・時刻を `<dir>/world.json.gz` に保存。起動時に読み込み、自動保存がオンの間は `interval` ティックごと、`/save-all`、停止時に保存する。`interval` が `0` なら定期保存をしない |
-| `blockupdate` | `water`・`lava`・`gravity`・`crops`・`redstone`（すべて `true`） | バニラ準拠のブロック更新：水源生成・水没・水と溶岩の反応を含む流体、落下する砂・砂利・コンクリートパウダー・金床、耕地・光・水分・骨粉を考慮する作物、葉の減衰・草の伝播・氷・銅の酸化・火、支持ブロックと接続形状、配線・トーチ・レバー・ボタン・感圧板・リピーター・コンパレーター・オブザーバー・ランプ・日照センサー・ターゲット・銅の電球・ディスペンサー/ドロッパーのトリガー・ドア/トラップドア/フェンスゲート・TNT点火、12ブロック上限と粘着ブロックを持つピストン。プレイヤーはブロック設置・破壊とバケツの使用ができる。ブロックエンティティ/インベントリ、苗木からの木の成長、TNTの爆発によるブロック破壊は未対応 |
-| `backup` | `backupDir`（`backups`）、`interval`（6000）、`keep`（10） | 自動保存がオンの間は `interval` ティックごとに、ワールドのスナップショットを `<backupDir>/world-<日時>.json.gz`（`worldsave` と同じ形式）へ書き、`keep` 件だけ残す（`0` で全件）。OP は `/backup`、`/backup list`、`/rollback [名前]` を使える。復元の前に現在のワールドを `pre-restore` としてバックアップする。スナップショットはサーバーのメモリ上のワールドから作る |
 
 `wisp` はCLIも兼ねます。
 
@@ -72,7 +60,7 @@ wisp module remove <名前|import path>         # モジュールを無効化、
 wisp build [-o 出力]                          # 既定の出力は wisp-server
 ```
 
-モジュールはすべてGoのモジュールで、公式のものは [`github.com/spa77k/wisp-modules`](https://github.com/spa77k/wisp-modules)（`worldsave`・`blockupdate`・`backup`）にあります。`wisp module add <import path>` で `wisp.json` の `externalModules` に記録します。`wisp build` は `go get` で wisp とモジュールを取得し、`github.com/spa77k/wisp/launcher` とモジュールを import する `main` を生成して `go build` します。Goのモジュールがあるディレクトリ（wispリポジトリのチェックアウトなど）ではそのモジュール内で、`go.mod` が無いディレクトリでは一時的なGoモジュールでビルドします。できたモジュールは登録名で有効化します。モジュールは実行ファイルに組み込まれ、実行時に Go プラグイン・スクリプト・WASM を読み込む仕組みはありません。
+モジュールはすべてGoのモジュールです。`wisp module add <import path>` で `wisp.json` の `externalModules` に記録します。`wisp build` は `go get` で wisp とモジュールを取得し、`github.com/spa77k/wisp/launcher` とモジュールを import する `main` を生成して `go build` します。Goのモジュールがあるディレクトリ（wispリポジトリのチェックアウトなど）ではそのモジュール内で、`go.mod` が無いディレクトリでは一時的なGoモジュールでビルドします。できたモジュールは登録名で有効化します。モジュールは実行ファイルに組み込まれ、実行時に Go プラグイン・スクリプト・WASM を読み込む仕組みはありません。
 
 ## コマンド
 

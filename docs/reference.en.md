@@ -39,25 +39,13 @@ In `wisp.json`, `modules` maps module names to their settings. When `modules` is
 {
   "port": 25565,
   "modules": {
-    "worldsave": { "dir": "world", "interval": 6000 },
-    "blockupdate": { "water": true, "lava": true, "gravity": true, "crops": true, "redstone": true },
-    "backup": { "backupDir": "backups", "interval": 6000, "keep": 10 }
+    "mygame": { "arena": "spawn" }
   },
   "externalModules": [
-    "github.com/spa77k/wisp-modules/worldsave",
-    "github.com/spa77k/wisp-modules/blockupdate",
-    "github.com/spa77k/wisp-modules/backup"
+    "example.com/wisp-mygame"
   ]
 }
 ```
-
-Official modules (separate repository [`github.com/spa77k/wisp-modules`](https://github.com/spa77k/wisp-modules)):
-
-| Module | Settings (default) | Notes |
-| --- | --- | --- |
-| `worldsave` | `dir` (`world`), `interval` (6000) | Saves blocks, signs, spawn and time to `<dir>/world.json.gz`. Loads at startup; saves every `interval` ticks while automatic saving is on, on `/save-all` and on stop. `interval` `0` turns periodic saving off |
-| `blockupdate` | `water`, `lava`, `gravity`, `crops`, `redstone` (all `true`) | Vanilla-style block updates: fluids with source formation, waterlogging and water/lava mixing; falling sand, gravel, concrete powder and anvils; crops with farmland, light, moisture and bone meal, plus leaf decay, grass spread, ice, copper oxidation and fire; support and connection shapes; redstone wire, torches, levers, buttons, pressure plates, repeaters, comparators, observers, lamps, daylight detectors, targets, copper bulbs, dispenser/dropper triggers, doors/trapdoors/fence gates and TNT ignition; pistons with the 12-block limit and sticky blocks. Players can place and break blocks and use buckets. Block entities/inventories, sapling tree growth and TNT block destruction are not implemented |
-| `backup` | `backupDir` (`backups`), `interval` (6000), `keep` (10) | Writes world snapshots to `<backupDir>/world-<time>.json.gz` (same format as `worldsave`) every `interval` ticks while automatic saving is on, keeping `keep` files (`0` keeps all). Operators get `/backup`, `/backup list` and `/rollback [name]`; a rollback first saves the current world as a `pre-restore` backup. Snapshots use the server's in-memory world |
 
 The `wisp` binary is also a CLI:
 
@@ -72,7 +60,7 @@ wisp module remove <name|import-path>         # disables a module or removes an 
 wisp build [-o output]                        # default output: wisp-server
 ```
 
-Every module is a Go module; the official ones live in [`github.com/spa77k/wisp-modules`](https://github.com/spa77k/wisp-modules) (`worldsave`, `blockupdate`, `backup`). `wisp module add <import-path>` records the path in `externalModules` in `wisp.json`. `wisp build` fetches wisp and those modules with `go get`, generates a `main` package importing `github.com/spa77k/wisp/launcher` and the modules, and runs `go build`. Inside a Go module directory (such as a checkout of the wisp repository) it builds in that module; in a directory without `go.mod` it creates a temporary Go module. Enable the resulting modules by their registered name. Modules are compiled into the binary; wisp does not load Go plugins, scripts or WASM at runtime.
+Every module is a Go module. `wisp module add <import-path>` records the path in `externalModules` in `wisp.json`. `wisp build` fetches wisp and those modules with `go get`, generates a `main` package importing `github.com/spa77k/wisp/launcher` and the modules, and runs `go build`. Inside a Go module directory (such as a checkout of the wisp repository) it builds in that module; in a directory without `go.mod` it creates a temporary Go module. Enable the resulting modules by their registered name. Modules are compiled into the binary; wisp does not load Go plugins, scripts or WASM at runtime.
 
 ## Commands
 
