@@ -638,3 +638,44 @@ func TestNativeContainerScreens(t *testing.T) {
 		}
 	}
 }
+
+// TestInventoryShiftClick checks that a shift click in the player's own inventory moves the
+// stack between the main inventory and the hotbar, and puts armor on, without losing items.
+func TestInventoryShiftClick(t *testing.T) {
+	s := newTestServer(t, Config{})
+	p := addPlayer(s, "Shifter")
+	take(t, p.conn)
+	s.Use(&clickAllower{})
+	shift := func(windowSlot int) {
+		p.containerClicked(clickPacket{slot: windowSlot, button: 0, mode: clickQuickMove})
+	}
+
+	// main inventory (window slot 9) to the hotbar
+	p.inv.SetItem(9, NewItem("stone", 5))
+	shift(9)
+	if !p.inv.Item(9).IsEmpty() || p.inv.Item(0).Type.Name() != "stone" || p.inv.Item(0).Count != 5 {
+		t.Fatalf("main to hotbar: slot 9 %v, hotbar 0 %v", p.inv.Item(9), p.inv.Item(0))
+	}
+	// hotbar (window slot 36) back to the main inventory
+	shift(36)
+	if !p.inv.Item(0).IsEmpty() || p.inv.Item(9).Count != 5 {
+		t.Fatalf("hotbar to main: hotbar 0 %v, slot 9 %v", p.inv.Item(0), p.inv.Item(9))
+	}
+	// armor goes on when its slot is empty, and moves like any item when it is not
+	p.inv.Clear()
+	p.inv.SetItem(10, NewItem("iron_boots", 1))
+	shift(10)
+	if p.inv.Item(SlotBoots).Type.Name() != "iron_boots" || !p.inv.Item(10).IsEmpty() {
+		t.Fatalf("boots: worn %v, slot 10 %v", p.inv.Item(SlotBoots), p.inv.Item(10))
+	}
+	p.inv.SetItem(10, NewItem("diamond_boots", 1))
+	shift(10)
+	if p.inv.Item(0).Type.Name() != "diamond_boots" || p.inv.Item(SlotBoots).Type.Name() != "iron_boots" {
+		t.Fatalf("second boots: hotbar 0 %v, worn %v", p.inv.Item(0), p.inv.Item(SlotBoots))
+	}
+	// worn armor (window slot 8) comes off into the inventory
+	shift(8)
+	if !p.inv.Item(SlotBoots).IsEmpty() || p.inv.Item(9).Type.Name() != "iron_boots" {
+		t.Fatalf("taking off: worn %v, slot 9 %v", p.inv.Item(SlotBoots), p.inv.Item(9))
+	}
+}

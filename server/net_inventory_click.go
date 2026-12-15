@@ -1,5 +1,7 @@
 package server
 
+import "strings"
+
 // Clicks in windows. A menu that does not store items only reports clicks and keeps its own
 // contents; a storage menu is a real container, and its clicks are applied here with the same
 // rules the vanilla server uses (taking, stacking, shift-clicking, dragging, number keys,
@@ -336,16 +338,28 @@ func (p *Player) quickMoveClick(slot int) {
 	}
 	m := p.menu
 	if m == nil {
-		var start, end, step int
-		switch {
-		case slot <= 8:
-			start, end, step = SlotMain0, 36, 1 // hotbar to the main inventory
-		case slot <= 35:
-			start, end, step = 0, 9, 1 // main inventory to the hotbar
-		default:
-			start, end, step = SlotMain0, 36, 1 // armor and off hand into the inventory
+		// window slots: 5-8 armor, 9-35 main inventory, 36-44 hotbar, 45 off hand
+		if slot >= 9 && slot <= 44 {
+			// armor and a shield go on when their slot is empty, as vanilla does
+			if eq := equipSlotOf(stack); eq >= 0 && p.inv.slots[eq].IsEmpty() {
+				put := stack
+				put.Count = 1
+				p.inv.SetItem(eq, put)
+				stack.Count--
+				p.setWindowStack(slot, stack)
+				return
+			}
 		}
-		p.setWindowStack(slot, p.moveInto(stack, start, end, step, slot))
+		var start, end int
+		switch {
+		case slot >= 36 && slot <= 44:
+			start, end = 9, 36 // hotbar to the main inventory
+		case slot >= 9 && slot <= 35:
+			start, end = 36, 45 // main inventory to the hotbar
+		default:
+			start, end = 9, 45 // armor and off hand into the inventory
+		}
+		p.setWindowStack(slot, p.moveInto(stack, start, end, 1, slot))
 		return
 	}
 	if slot < m.slotCount() {
@@ -355,6 +369,24 @@ func (p *Player) quickMoveClick(slot int) {
 		return
 	}
 	p.setWindowStack(slot, p.moveInto(stack, 0, m.slotCount(), 1, slot))
+}
+
+// equipSlotOf is the armor slot or the off hand a stack goes to when shift-clicked, or -1.
+func equipSlotOf(s ItemStack) int {
+	name := s.Type.Name()
+	switch {
+	case strings.HasSuffix(name, "_helmet") || name == "carved_pumpkin" || strings.HasSuffix(name, "_head") || strings.HasSuffix(name, "_skull"):
+		return SlotHelmet
+	case strings.HasSuffix(name, "_chestplate") || name == "elytra":
+		return SlotChest
+	case strings.HasSuffix(name, "_leggings"):
+		return SlotLegs
+	case strings.HasSuffix(name, "_boots"):
+		return SlotBoots
+	case name == "shield":
+		return SlotOffhand
+	}
+	return -1
 }
 
 // moveInto puts as much of stack as fits into the window slots from start to end (step -1
