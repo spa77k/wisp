@@ -312,7 +312,7 @@ func (s *Server) broadcastMove(p *Player, moved, rotated bool) {
 		dy := math.Round((p.y - p.lastY) * 4096)
 		dz := math.Round((p.z - p.lastZ) * 4096)
 		if math.Abs(dx) > 32767 || math.Abs(dy) > 32767 || math.Abs(dz) > 32767 {
-			s.broadcastPacket(func(v *version) []byte { return v.entityTeleportPacket(p) }, p, nil)
+			s.broadcastPacket(func(v *version) []byte { return v.playerPositionSyncPacket(p) }, p, nil)
 		} else {
 			dx, dy, dz := int16(dx), int16(dy), int16(dz)
 			s.broadcastPacket(func(v *version) []byte { return v.relMovePacket(p, dx, dy, dz) }, p, nil)

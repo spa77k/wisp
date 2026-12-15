@@ -298,12 +298,6 @@ func TestVersionPacketShapes(t *testing.T) {
 	if newer[1] != 0 || newer[2] != 64 || newer[3] != 32 {
 		t.Fatalf("26.3 move entity rot = % x", newer)
 	}
-	// teleport_entity kept its position and velocity; only its id moved.
-	for _, v := range versions {
-		if got := len(splitFrames(t, v.entityTeleportPacket(p))[0].body); got != 62 {
-			t.Fatalf("%s teleport %d bytes, want 62", v.name, got)
-		}
-	}
 	// player_action statuses moved by one in 26.3.
 	if d, ok := digStatus(versions[0], 2); !ok || d != DigFinished {
 		t.Fatalf("26.2 status 2 = %v, %v", d, ok)
@@ -315,5 +309,49 @@ func TestVersionPacketShapes(t *testing.T) {
 	}
 	if _, ok := digStatus(versions[1], 1); ok {
 		t.Fatal("26.3 changed digging direction was taken as a dig")
+	}
+}
+
+// Only entity_position_sync resets the observer's VecDeltaCodec base before the next move.
+func TestObserverPositionAfterFall(t *testing.T) {
+	for _, v := range versions {
+		t.Run(v.name, func(t *testing.T) {
+			s := newTestServer(t, Config{})
+			p := addPlayer(s, "Falling")
+			observer := addPlayerVer(s, "Observer", v)
+			take(t, observer.conn)
+			for _, y := range []float64{59, 54} {
+				p.y = y
+				s.broadcastMove(p, true, false)
+			}
+			take(t, observer.conn)
+			p.Teleport(Location{X: 0.5, Y: 64, Z: -6.5, Yaw: 90, Pitch: 45})
+			s.handle(event{kind: evTeleportConfirm, p: p, teleportID: p.tid})
+			s.move(p, event{hasPos: true, x: 0.5, y: 64, z: -6.25})
+			fs := take(t, observer.conn)
+			if len(fs) != 2 || fs[0].id != v.playID("minecraft:entity_position_sync") || fs[1].id != v.playID("minecraft:move_entity_pos") {
+				t.Fatalf("want absolute position sync followed by relative move, got %v", fs)
+			}
+			r := newReader(fs[0].body)
+			if r.varint() != p.eid {
+				t.Fatal("wrong player")
+			}
+			if v.protocol >= 777 && r.varint() != 0 {
+				t.Fatal("expected linear path")
+			}
+			if r.f64() != 0.5 || r.f64() != 64 || r.f64() != -6.5 {
+				t.Fatal("wrong respawn position")
+			}
+			if v.protocol == 776 && (r.f64() != 0 || r.f64() != 0 || r.f64() != 0) {
+				t.Fatal("nonzero velocity")
+			}
+			if r.f32() != 90 || r.f32() != 45 || (v.protocol >= 778 && r.f32() != 90) || r.bool() || r.err != nil || r.off != len(fs[0].body) {
+				t.Fatal("invalid rotation or ground flag")
+			}
+			r = newReader(fs[1].body)
+			if r.varint() != p.eid || (v.protocol >= 777 && r.varint() != 0) || r.i16() != 0 || r.i16() != 0 || r.i16() != 1024 || r.err != nil {
+				t.Fatal("first move is not relative to respawn")
+			}
+		})
 	}
 }

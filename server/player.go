@@ -154,7 +154,7 @@ func (p *Player) Teleport(loc Location) {
 	p.conn.send(p.ver.positionPacket(p.tid, loc))
 	p.lastX, p.lastY, p.lastZ = p.x, p.y, p.z
 	if p.online {
-		p.s.broadcastPacket(func(v *version) []byte { return v.entityTeleportPacket(p) }, p, nil)
+		p.s.broadcastPacket(func(v *version) []byte { return v.playerPositionSyncPacket(p) }, p, nil)
 		p.s.world.updateView(p)
 	}
 }
