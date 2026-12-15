@@ -211,6 +211,9 @@ func TestModuleAddRemoveExternal(t *testing.T) {
 	if !strings.Contains(buf.String(), "example.com/wisp/mod") || !strings.Contains(buf.String(), "testmod") {
 		t.Fatalf("list output:\n%s", buf.String())
 	}
+	if strings.Contains(buf.String(), "not compiled into this binary") {
+		t.Fatalf("list claims external module is not compiled:\n%s", buf.String())
+	}
 	buf.Reset()
 	if err := runModuleCommand(path, []string{"info", "testmod"}, &buf); err != nil {
 		t.Fatal(err)
