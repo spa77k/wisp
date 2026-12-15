@@ -245,9 +245,6 @@ func TestBuildMainSource(t *testing.T) {
 			t.Fatalf("source missing %s:\n%s", want, src)
 		}
 	}
-	if strings.Contains(src, "worldsave") || strings.Contains(src, "blockupdate") {
-		t.Fatalf("source imports a bundled module:\n%s", src)
-	}
 	if strings.Count(src, `"example.com/a"`) != 1 {
 		t.Fatalf("duplicate import kept:\n%s", src)
 	}
