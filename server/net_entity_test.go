@@ -524,6 +524,51 @@ func TestEntityViewers(t *testing.T) {
 	}
 }
 
+// TestCollectPacketUsesViewerVersion checks that a pickup is encoded with each viewer's
+// packet id. Sharing the collector's id makes a 26.2 client decode 26.3's take_item_entity
+// as ticking_state, whose first field is a float the three-byte body cannot hold.
+func TestCollectPacketUsesViewerVersion(t *testing.T) {
+	names := []string{"Old", "Mid", "New"}
+	for _, pickerVer := range versions {
+		t.Run("picker "+pickerVer.name, func(t *testing.T) {
+			s := newTestServer(t, Config{})
+			players := make([]*Player, len(versions))
+			for i, v := range versions {
+				players[i] = addPlayerVer(s, names[i], v)
+			}
+			picker := players[pickerVer.packetIndex]
+			e := s.world.DropItem(Location{X: 0.5, Y: 65, Z: 0.5}, NewItem("diamond", 3), 0, 0, 0)
+			for _, p := range players {
+				if !e.seen[p.eid] {
+					t.Fatalf("%s does not see the item", p.ver.name)
+				}
+				take(t, p.conn)
+			}
+			e.sendCollect(picker)
+			for _, p := range players {
+				want := p.ver.playID("minecraft:take_item_entity")
+				var body []byte
+				for _, f := range take(t, p.conn) {
+					if f.id == p.ver.playID("minecraft:ticking_state") || f.id == p.ver.playID("minecraft:ticking_step") {
+						t.Fatalf("%s got ticking packet id %d (%d bytes) while %s picked up", p.ver.name, f.id, len(f.body), picker.ver.name)
+					}
+					if f.id == want {
+						body = f.body
+					}
+				}
+				if body == nil {
+					t.Fatalf("%s: no take_item_entity (%d) after %s picked up", p.ver.name, want, picker.ver.name)
+				}
+				r := newReader(body)
+				item, who, n := r.varint(), r.varint(), r.varint()
+				if item != e.eid || who != picker.eid || n != 3 || r.err != nil || r.off != len(body) {
+					t.Fatalf("%s: item=%d who=%d n=%d err=%v", p.ver.name, item, who, n, r.err)
+				}
+			}
+		})
+	}
+}
+
 // TestItemFallsAndIsPickedUp checks falling, landing and the pickup.
 func TestItemFallsAndIsPickedUp(t *testing.T) {
 	m := &recordModule{}

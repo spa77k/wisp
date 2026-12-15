@@ -499,21 +499,30 @@ func equipmentSlot(slot int) int {
 }
 
 // sendCollect shows the item flying into the player who picked it up.
+// The body is three varints on every supported version, but the packet id is not.
+// 26.3's take_item_entity is 127, which a 26.2 client reads as ticking_state and then
+// tries to read a float from the three remaining bytes.
 func (e *Entity) sendCollect(p *Player) {
 	count := e.item.Count
 	if count < 1 {
 		count = 1
 	}
-	pkt := packet(p.ver.playID("minecraft:take_item_entity"), body(func(w *writer) {
-		w.varint(e.eid)
-		w.varint(p.eid)
-		w.varint(int32(count))
-	}))
+	item, who := e.eid, p.eid
 	for id := range e.seen {
-		if q := e.s.players[id]; q != nil {
-			q.conn.send(pkt)
+		q := e.s.players[id]
+		if q == nil {
+			continue
 		}
+		q.conn.send(q.ver.takeItemPacket(item, who, int32(count)))
 	}
+}
+
+func (v *version) takeItemPacket(item, collector, count int32) []byte {
+	return packet(v.playID("minecraft:take_item_entity"), body(func(w *writer) {
+		w.varint(item)
+		w.varint(collector)
+		w.varint(count)
+	}))
 }
 
 // fireworkData makes the entity a firework that explodes after lifetime ticks, with the given
