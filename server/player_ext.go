@@ -34,6 +34,7 @@ type playerState struct {
 	belowName        *belowNameState
 	cameraEID        int32   // 0 when the camera is the player
 	usingSince       int64   // tick the player started using an item (bow, food), 0 when not using
+	usingHand        Hand    // the hand holding the item in use
 	velX, velY, velZ float64 // the last movement per tick, from the client's moves
 	moveTick         int64
 	fireTicks        int
@@ -432,6 +433,53 @@ func (p *Player) UsingItemTicks() int {
 		return 0
 	}
 	return int(p.s.tick - p.usingSince)
+}
+
+// UsingItem returns the hand the player is using an item with (drawing a bow, raising a shield,
+// eating) and the item now in that hand. ok is false when the player is not using an item.
+func (p *Player) UsingItem() (hand Hand, item ItemStack, ok bool) {
+	if p.usingSince == 0 {
+		return MainHand, ItemStack{}, false
+	}
+	return p.usingHand, p.itemIn(p.usingHand), true
+}
+
+// StopUsingItem ends the use of an item without releasing it (no ReleaseItemHandler call), as
+// a shield does when an axe disables it, and makes the player's client stop using it too.
+func (p *Player) StopUsingItem() {
+	if p.usingSince == 0 {
+		return
+	}
+	p.stopUsing()
+	if p.conn != nil {
+		p.conn.send(p.ver.livingFlagsPacket(p))
+	}
+}
+
+// itemIn returns the item in a hand.
+func (p *Player) itemIn(hand Hand) ItemStack {
+	if hand == OffHand {
+		return p.inv.Item(SlotOffhand)
+	}
+	return p.inv.Held()
+}
+
+// startUsing starts the use of the item in a hand when it is used over time.
+func (p *Player) startUsing(hand Hand) {
+	if p.usingSince != 0 || !usesOverTime(p.itemIn(hand)) {
+		return
+	}
+	p.usingSince, p.usingHand = p.s.tick, hand
+	p.metaChanged()
+}
+
+// stopUsing forgets the item in use and shows the others that it is lowered.
+func (p *Player) stopUsing() {
+	if p.usingSince == 0 {
+		return
+	}
+	p.usingSince = 0
+	p.metaChanged()
 }
 
 // BossBar is a bar at the top of the screen, shown to the players added to it.

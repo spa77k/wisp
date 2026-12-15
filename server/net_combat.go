@@ -292,11 +292,12 @@ func usesOverTime(s ItemStack) bool {
 // tickUseItem ends the use of an item that has been held for its whole consume time. It runs only
 // for players who are using one (see the game loop).
 func (s *Server) tickUseItem(p *Player) {
-	item := p.inv.Held()
+	hand := p.usingHand
+	item := p.itemIn(hand)
 	ticks := consumeTicks(item)
 	if ticks == 0 || p.UsingItemTicks() < ticks {
 		return
 	}
-	s.fireConsume(p, MainHand, item)
+	s.fireConsume(p, hand, item)
 	s.fireReleaseItem(p)
 }

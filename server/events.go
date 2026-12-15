@@ -153,8 +153,8 @@ func (s *Server) fireUseItem(p *Player, hand Hand) {
 
 func (s *Server) fireReleaseItem(p *Player) {
 	ticks := p.UsingItemTicks()
-	p.usingSince = 0
-	item := p.inv.Held()
+	item := p.itemIn(p.usingHand)
+	p.stopUsing()
 	for _, m := range s.modules {
 		if h, ok := m.(ReleaseItemHandler); ok {
 			h.OnReleaseItem(p, item, ticks)
@@ -307,7 +307,7 @@ func (s *Server) fireHeldSlot(p *Player, slot int) {
 	}
 	prev := p.inv.held
 	p.inv.held = slot
-	p.usingSince = 0
+	p.stopUsing()
 	p.equipmentChanged()
 	for _, m := range s.modules {
 		if h, ok := m.(HeldSlotHandler); ok {

@@ -316,7 +316,7 @@ func TestCommonEntityMetadata(t *testing.T) {
 	readMeta(t, data)
 }
 
-// TestPlayerMetaChanged checks that sneaking and the skin layers go out.
+// TestPlayerMetaChanged checks that sneaking, the item in use and the skin layers go out.
 func TestPlayerMetaChanged(t *testing.T) {
 	for _, v := range versions {
 		t.Run(v.name, func(t *testing.T) {
@@ -333,7 +333,7 @@ func TestPlayerMetaChanged(t *testing.T) {
 				got := readMeta(t, frames[0])
 				// Avatar.DATA_PLAYER_MODE_CUSTOMISATION is byte 16. LivingEntity
 				// reserves 14 for an optional sleeping position.
-				want := map[byte]int32{0: metaByte, 6: metaPose, 16: metaByte}
+				want := map[byte]int32{0: metaByte, 6: metaPose, 8: metaByte, 16: metaByte}
 				if !maps.Equal(got, want) {
 					t.Fatalf("player metadata: got %v, want %v", got, want)
 				}
@@ -957,4 +957,78 @@ func TestEntityEquipment(t *testing.T) {
 	if !slices.Contains(ids(take(t, a.conn)), defaultVersion.playID("minecraft:set_equipment")) {
 		t.Fatal("the equipment was not sent with the spawn")
 	}
+}
+
+// TestShieldRaisedInOffHand checks that a shield raised in the off hand is in use, that the
+// others see it raised with the off hand (LivingEntity flags 0x03), and that StopUsingItem
+// lowers it on the player's own client too.
+func TestShieldRaisedInOffHand(t *testing.T) {
+	for _, v := range versions {
+		t.Run(v.name, func(t *testing.T) {
+			s := newTestServer(t, Config{})
+			a := addPlayerVer(s, "A", v)
+			b := addPlayerVer(s, "B", v)
+			s.tick = 1
+			a.inv.SetItem(0, NewItem("iron_sword", 1))
+			a.inv.SetItem(SlotOffhand, NewItem("shield", 1))
+			take(t, a.conn)
+			take(t, b.conn)
+
+			// the client tries the main hand first, then the off hand
+			s.fireUseItem(a, MainHand)
+			a.startUsing(MainHand)
+			s.fireUseItem(a, OffHand)
+			a.startUsing(OffHand)
+			hand, item, ok := a.UsingItem()
+			if !ok || hand != OffHand || item.Type.Name() != "shield" {
+				t.Fatalf("using %v %v %v, want the shield in the off hand", hand, item.Type.Name(), ok)
+			}
+			if got := livingFlagsSent(t, v, take(t, b.conn)); got != 0x03 {
+				t.Fatalf("the others saw flags %#x, want 0x03", got)
+			}
+
+			a.StopUsingItem()
+			if _, _, ok := a.UsingItem(); ok {
+				t.Fatal("still using after StopUsingItem")
+			}
+			if got := livingFlagsSent(t, v, take(t, a.conn)); got != 0 {
+				t.Fatalf("the player's own client got flags %#x, want 0", got)
+			}
+			if got := livingFlagsSent(t, v, take(t, b.conn)); got != 0 {
+				t.Fatalf("the others saw flags %#x, want 0", got)
+			}
+		})
+	}
+}
+
+// livingFlagsSent returns the LivingEntity flags in the last entity data frame, or -1.
+func livingFlagsSent(t *testing.T, v *version, frames []frame) int {
+	t.Helper()
+	got := -1
+	for _, f := range frames {
+		if f.id != v.playID("minecraft:set_entity_data") {
+			continue
+		}
+		r := newReader(f.body)
+		r.varint()
+		for {
+			i := r.u8()
+			if i == 0xff || r.err != nil {
+				break
+			}
+			typ := r.varint()
+			switch typ {
+			case metaByte:
+				b := r.u8()
+				if i == 8 {
+					got = int(b)
+				}
+			case metaPose:
+				r.varint()
+			default:
+				t.Fatalf("unexpected metadata type %d", typ)
+			}
+		}
+	}
+	return got
 }

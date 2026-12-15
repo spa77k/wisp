@@ -582,8 +582,8 @@ func fireworkShape(name string) int32 {
 
 // ---- players' own metadata and visibility ----
 
-// metaChanged sends this player's metadata (fire, crouching, sprinting, invisibility, glowing
-// and the skin layers) to the other players.
+// metaChanged sends this player's metadata (fire, crouching, sprinting, invisibility, glowing,
+// the item in use and the skin layers) to the other players.
 func (p *Player) metaChanged() {
 	if !p.online {
 		return
@@ -618,6 +618,8 @@ func (v *version) playerMetaPacket(p *Player) []byte {
 	}
 	entityMeta(w, 6, metaPose)
 	w.varint(pose)
+	entityMeta(w, 8, metaByte) // LivingEntity flags: the item in use
+	w.u8(livingFlags(p))
 	entityMeta(w, 16, metaByte) // displayed skin layers
 	w.u8(0x7f)                  // all of them
 	w.u8(0xff)
@@ -714,4 +716,26 @@ func (v *version) explosionPacket(x, y, z float64, r float32, pushed bool, knock
 			w.bool(true) // play the explosion sound
 		}
 	}))
+}
+
+// livingFlags is the LivingEntity flags byte: using an item (0x01), with the off hand (0x02).
+func livingFlags(p *Player) byte {
+	if p.usingSince == 0 {
+		return 0
+	}
+	if p.usingHand == OffHand {
+		return 0x03
+	}
+	return 0x01
+}
+
+// livingFlagsPacket sends only the LivingEntity flags of a player. Sent to the player itself,
+// it starts or stops the use of an item on its client.
+func (v *version) livingFlagsPacket(p *Player) []byte {
+	w := newWriter()
+	w.varint(p.eid)
+	entityMeta(w, 8, metaByte)
+	w.u8(livingFlags(p))
+	w.u8(0xff)
+	return packet(v.playID("minecraft:set_entity_data"), w.b)
 }

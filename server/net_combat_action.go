@@ -39,9 +39,7 @@ func readUseItem(s *Server, p *Player, r *reader) {
 		}
 		s.fireUseItem(p, hand)
 		// a bow, a shield or food keeps being used until the button is released
-		if hand == MainHand && p.usingSince == 0 && usesOverTime(p.inv.Held()) {
-			p.usingSince = s.tick
-		}
+		p.startUsing(hand)
 	}})
 }
 

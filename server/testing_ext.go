@@ -18,10 +18,8 @@ func (t *TestServer) Look(p *Player, yaw, pitch float32) {
 
 // UseItem right-clicks with the item in a hand.
 func (t *TestServer) UseItem(p *Player, hand Hand) {
-	if hand == MainHand && !p.inv.Held().IsEmpty() {
-		p.usingSince = t.tick
-	}
 	t.fireUseItem(p, hand)
+	p.startUsing(hand)
 }
 
 // ReleaseItem stops using an item (releases a bow).
