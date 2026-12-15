@@ -620,3 +620,21 @@ func TestMenuOpenCloseViewers(t *testing.T) {
 		t.Fatalf("after the client closed: viewers %d", len(m.viewers))
 	}
 }
+
+func TestNativeContainerScreens(t *testing.T) {
+	for _, v := range versions {
+		s := newTestServer(t, Config{})
+		p := testPlayer(s, v, "Container")
+		for screen, n := range map[string]int{"hopper": 5, "brewing_stand": 5, "smoker": 3, "blast_furnace": 3, "furnace": 3, "generic_3x3": 9, "crafter_3x3": 9, "shulker_box": 27} {
+			if v.id("menu", screen) < 0 {
+				t.Fatalf("%s missing %s", v.name, screen)
+			}
+			m := &Menu{Screen: screen, Storage: true}
+			p.OpenMenu(m)
+			_, _, items, _, ok := lastContent(t, v, p.conn)
+			if !ok || len(items) != n+36 || m.inventorySlot(n) != 9 {
+				t.Fatalf("%s %s got %d slots", v.name, screen, len(items))
+			}
+		}
+	}
+}

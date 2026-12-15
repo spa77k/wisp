@@ -358,9 +358,10 @@ type MenuClick struct {
 // container: every change is sent to everyone who has it open. OnChange, if set, is called
 // after each change of one of the menu's own slots.
 type Menu struct {
+	Screen   string // Native container screen name. Empty selects a chest with Rows rows.
 	Title    Component
 	Rows     int         // 1-6
-	Items    []ItemStack // Rows*9 slots; missing slots are empty
+	Items    []ItemStack // Missing slots are empty
 	Storage  bool
 	OnClick  func(p *Player, c MenuClick)
 	OnChange func(p *Player, slot int, before, after ItemStack)

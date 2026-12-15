@@ -49,6 +49,9 @@ func (m *Menu) slotCount() int {
 	if m == nil {
 		return 0
 	}
+	if n := nativeMenuSlots(m.Screen); n > 0 {
+		return n
+	}
 	return m.Rows * 9
 }
 
@@ -242,4 +245,18 @@ func (v *version) equipmentPacketAll(eid int32, slots [6]ItemStack) []byte {
 			v.writeItem(w, s)
 		}
 	}))
+}
+
+func nativeMenuSlots(screen string) int {
+	switch screen {
+	case "furnace", "smoker", "blast_furnace":
+		return 3
+	case "hopper", "brewing_stand":
+		return 5
+	case "generic_3x3", "crafter_3x3":
+		return 9
+	case "shulker_box":
+		return 27
+	}
+	return 0
 }

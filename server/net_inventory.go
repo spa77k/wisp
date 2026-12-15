@@ -72,7 +72,11 @@ func (p *Player) sendOpenMenu() {
 		title = Text("")
 	}
 	p.inv.state = 0
-	p.conn.send(p.ver.openScreenPacket(p.windowID, p.ver.id("menu", "generic_9x"+strconv.Itoa(m.Rows)), title))
+	screen := m.Screen
+	if nativeMenuSlots(screen) == 0 {
+		screen = "generic_9x" + strconv.Itoa(m.Rows)
+	}
+	p.conn.send(p.ver.openScreenPacket(p.windowID, p.ver.id("menu", screen), title))
 	p.sendContainerContent()
 }
 
