@@ -174,3 +174,27 @@ func TestModuleCommandAndChat(t *testing.T) {
 		t.Fatal("registered a taken name")
 	}
 }
+
+type blockMsgTo struct{ name string }
+
+func (b blockMsgTo) Name() string       { return "blockmsg" }
+func (b blockMsgTo) Init(*Server) error { return nil }
+func (b blockMsgTo) OnPrivateMessage(from, to *Player, msg string) bool {
+	return to.Name() == b.name
+}
+
+func TestPrivateMessageHandlerBlocks(t *testing.T) {
+	s := newTestServer(t, Config{})
+	s.Use(blockMsgTo{name: "Steve"})
+	a := addPlayer(s, "Alex")
+	st := addPlayer(s, "Steve")
+	plainMessages(a)
+	plainMessages(st)
+	s.handle(event{kind: evCommand, p: a, text: "msg steve psst"})
+	if got := plainMessages(st); len(got) != 0 {
+		t.Fatalf("blocked message delivered: %q", got)
+	}
+	if got := plainMessages(a); len(got) != 0 {
+		t.Fatalf("blocked message echoed: %q", got)
+	}
+}

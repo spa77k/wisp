@@ -108,10 +108,23 @@ func cmdMsg(c *CommandContext) error {
 		return Fail(Translate("multiplayer.disconnect.illegal_characters"))
 	}
 	for _, p := range ps {
+		if c.Server.privateMessageBlocked(c.Sender.Player(), p, msg) {
+			continue
+		}
 		c.Reply(Translate("commands.message.display.outgoing", Text(p.name), Text(msg)).Color("gray").With("italic", true))
 		p.SendMessage(Translate("commands.message.display.incoming", Text(c.Sender.Name()), Text(msg)).Color("gray").With("italic", true))
 	}
 	return nil
+}
+
+// privateMessageBlocked asks the modules whether a private message may reach to.
+func (s *Server) privateMessageBlocked(from, to *Player, msg string) bool {
+	for _, m := range s.modules {
+		if h, ok := m.(PrivateMessageHandler); ok && h.OnPrivateMessage(from, to, msg) {
+			return true
+		}
+	}
+	return false
 }
 
 func cmdSay(c *CommandContext) error {

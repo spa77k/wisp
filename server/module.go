@@ -44,6 +44,13 @@ type ChatHandler interface {
 	OnChat(p *Player, message string) bool
 }
 
+// PrivateMessageHandler is called for each recipient of /msg (/tell, /w) before the message
+// is delivered. from is nil when the console or RCON sends it. Returning true blocks the
+// message to that recipient; the handler tells the sender why.
+type PrivateMessageHandler interface {
+	OnPrivateMessage(from *Player, to *Player, message string) bool
+}
+
 // TickHandler is called once per tick, after the tick's player events.
 type TickHandler interface {
 	OnTick(tick int64)
