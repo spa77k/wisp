@@ -186,6 +186,7 @@ func (s *Server) handleLogin(c *Conn, v *version) {
 	nc.SetReadDeadline(time.Time{})
 	p := &Player{s: s, eid: s.eid.Add(1), uuid: prof.uuid, name: prof.name, props: prof.props, addr: addr, conn: c, ver: v}
 	c.onFull = func() { s.log.Warnf("%s: send queue overflowed, disconnecting", p.name) }
+	c.trail.start()
 	s.postFrom(event{kind: evJoin, p: p})
 	s.readPlay(p)
 	s.postFrom(event{kind: evQuit, p: p})

@@ -21,6 +21,7 @@ type Conn struct {
 	once   sync.Once
 	enc    atomic.Pointer[cfb8] // nil while unencrypted
 	onFull func()               // called when the send queue overflows
+	trail  packetTrail          // the last play packets written, for disconnect logs
 }
 
 func newConn(nc net.Conn) *Conn {
@@ -85,11 +86,13 @@ func (c *Conn) writeLoop() {
 		case <-c.closed:
 			return
 		case b := <-c.sendCh:
+			c.trail.record(b)
 			bufs = append(bufs[:0], b)
 		drain:
 			for len(bufs) < maxBatch {
 				select {
 				case b = <-c.sendCh:
+					c.trail.record(b)
 					bufs = append(bufs, b)
 				default:
 					break drain

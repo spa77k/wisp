@@ -274,6 +274,9 @@ func (s *Server) removePlayer(p *Player, reason Component) {
 		s.log.Infof("%s lost connection: %s", p.name, reason.PlainText())
 	} else {
 		s.log.Infof("%s lost connection: Disconnected", p.name)
+		if t := p.conn.trail.describe(p.ver); t != "" {
+			s.log.Infof("%s: last packets sent (%s, oldest first): %s", p.name, p.ver.name, t)
+		}
 	}
 	s.Broadcast(Translate("multiplayer.player.left", Text(p.name)).Color("yellow"))
 	for _, m := range s.modules {

@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"encoding/binary"
 	"encoding/json"
+	"sync"
 )
 
 // The server speaks the three protocol versions of 26.2, 26.3 and 26.4. A connection uses the
@@ -32,6 +33,9 @@ type version struct {
 	stateBits   int   // bits per entry for a direct block state palette
 	playerType  int32 // registry id of minecraft:player, for Add Entity
 	maxState    BlockState
+
+	namesOnce sync.Once
+	playNames map[int32]string // clientbound play packet names by id, for logs
 }
 
 // versions are the supported versions, oldest first. Each connection keeps a pointer to one.
