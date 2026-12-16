@@ -218,6 +218,30 @@ func (e *Entity) SetCustomName(name Component, visible bool) {
 	e.sendMeta()
 }
 
+// PlayHurt shows the entity being hurt to everyone who sees it: the red flash and, with a
+// source, the direction the hit came from. It changes nothing else.
+func (e *Entity) PlayHurt(source *Player) {
+	yaw := float32(0)
+	typ := int32(damageTypeGeneric)
+	sourceID := int32(0)
+	var sx, sy, sz float64
+	if source != nil {
+		dx, dz := e.x-source.x, e.z-source.z
+		yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
+		typ = damageTypePlayerAttack
+		sourceID = source.eid
+		sx, sy, sz = source.x, source.y, source.z
+	}
+	for id := range e.seen {
+		p := e.s.players[id]
+		if p == nil {
+			continue
+		}
+		pkt := p.ver.hurtAnimationPacket(e.eid, yaw)
+		p.conn.send(append(pkt, p.ver.damageEventPacket(e.eid, typ, sourceID, sx, sy, sz, source != nil)...))
+	}
+}
+
 // SetInvisible hides the entity's body (the name tag still shows).
 func (e *Entity) SetInvisible(v bool) { e.invisible = v; e.sendMeta() }
 
