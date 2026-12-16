@@ -104,9 +104,10 @@ func TestChunkEncoding(t *testing.T) {
 	w.Fill(0, 64, 0, 15, 64, 15, snow)
 	// chunk (1,0): a full section of stone -> single value
 	w.Fill(16, 0, 0, 31, 15, 15, MustBlock("stone"))
-	// chunk (2,0): 300 different states -> direct palette
+	// chunk (2,0): 300 different states -> direct palette. They are stored as they are,
+	// without SetBlock's shape update (which would change grass_block[snowy=true]).
 	for i := range 300 {
-		w.SetBlock(32+i%16, 64+i/256, (i/16)%16, BlockState(i+1))
+		w.set(32+i%16, 64+i/256, (i/16)%16, BlockState(i+1))
 	}
 
 	cx, cz, secs := parseChunkPacket(t, w.chunkPacket(0, 0, defaultVersion))

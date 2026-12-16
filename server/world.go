@@ -206,6 +206,8 @@ type chunkPos struct{ x, z int32 }
 type section struct {
 	blocks [4096]uint16 // index y<<8 | z<<4 | x
 	solid  int          // non-air blocks
+	// derived counts the blocks whose shape comes from the neighbours (see shape.go)
+	derived int
 }
 
 type chunk struct {
@@ -226,6 +228,9 @@ type World struct {
 
 	timeOfDay   int64
 	timeAdvance bool
+
+	// derivedBlocks counts the blocks whose shape comes from the neighbours (see shape.go)
+	derivedBlocks int
 }
 
 func newWorld(s *Server) *World {
@@ -264,17 +269,32 @@ func (w *World) Block(x, y, z int) BlockState {
 }
 
 // SetBlock changes a block and shows the change to players who have the chunk. Modules
-// implementing BlockChangeHandler are told about the change afterwards.
+// implementing BlockChangeHandler are told about the change afterwards. As in vanilla, the
+// properties that come from the neighbours (the connections of fences, panes and walls, the
+// shape of stairs, snowy grass) are derived for the block and updated on the blocks beside
+// it, so the block's own values for them are not kept.
 func (w *World) SetBlock(x, y, z int, b BlockState) {
-	old, changed := w.set(x, y, z, b)
-	if !changed {
-		return
+	if b.shapeFlags()&shapeDerived != 0 {
+		b = deriveShape(b, w.around(x, y, z))
+	}
+	if sec := w.place(x, y, z, b); sec != nil {
+		w.updateShapesAround(x, y, z, sec)
+	}
+}
+
+// place stores a block, shows it and tells the modules. It returns the block's section, or
+// nil when the block did not change.
+func (w *World) place(x, y, z int, b BlockState) *section {
+	old, sec := w.set(x, y, z, b)
+	if sec == nil {
+		return nil
 	}
 	cx, cz := floorDiv16(x), floorDiv16(z)
 	w.s.broadcastPacket(func(v *version) []byte {
 		return v.blockChangePacket(x, y, z, b)
 	}, nil, func(p *Player) bool { return w.inView(p, cx, cz) })
 	w.s.fireBlockChange(x, y, z, old, b)
+	return sec
 }
 
 // Fill sets every block in the box between two corners (inclusive).
@@ -288,16 +308,17 @@ func (w *World) Fill(x1, y1, z1, x2, y2, z2 int, b BlockState) {
 	}
 }
 
-// set stores a block and returns the previous state and whether it changed.
-func (w *World) set(x, y, z int, b BlockState) (old BlockState, changed bool) {
+// set stores a block and returns the previous state and the block's section, or a nil
+// section when nothing changed.
+func (w *World) set(x, y, z int, b BlockState) (old BlockState, changed *section) {
 	if y < worldMinY || y >= worldMinY+worldHeight || b < 0 || b > maxBlockState {
-		return Air, false
+		return Air, nil
 	}
 	pos := chunkPos{floorDiv16(x), floorDiv16(z)}
 	c := w.chunks[pos]
 	if c == nil {
 		if b == Air {
-			return Air, false
+			return Air, nil
 		}
 		c = &chunk{}
 		w.chunks[pos] = c
@@ -306,7 +327,7 @@ func (w *World) set(x, y, z int, b BlockState) (old BlockState, changed bool) {
 	sec := c.sections[si]
 	if sec == nil {
 		if b == Air {
-			return Air, false
+			return Air, nil
 		}
 		sec = &section{}
 		c.sections[si] = sec
@@ -314,7 +335,7 @@ func (w *World) set(x, y, z int, b BlockState) (old BlockState, changed bool) {
 	i := (y&15)<<8 | (z&15)<<4 | (x & 15)
 	old = BlockState(sec.blocks[i])
 	if old == b {
-		return old, false
+		return old, nil
 	}
 	sec.blocks[i] = uint16(b)
 	switch {
@@ -322,6 +343,14 @@ func (w *World) set(x, y, z int, b BlockState) (old BlockState, changed bool) {
 		sec.solid++
 	case b == Air:
 		sec.solid--
+	}
+	if old.shapeFlags()&shapeDerived != 0 {
+		sec.derived--
+		w.derivedBlocks--
+	}
+	if b.shapeFlags()&shapeDerived != 0 {
+		sec.derived++
+		w.derivedBlocks++
 	}
 	// the light of the chunks around it may change too
 	for dz := int32(-1); dz <= 1; dz++ {
@@ -340,7 +369,7 @@ func (w *World) set(x, y, z int, b BlockState) (old BlockState, changed bool) {
 	if len(w.signs) > 0 && !isSignBlock(b) {
 		delete(w.signs, blockPos{x, y, z}) // the text goes with the block
 	}
-	return old, true
+	return old, sec
 }
 
 // isSignBlock reports whether a block can hold a sign's text.

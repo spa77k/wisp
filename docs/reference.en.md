@@ -122,7 +122,7 @@ func init() {
 }
 ```
 
-The launcher passes settings from `wisp.json` as `server.Settings` and rejects unknown keys or wrong types before the module is created. Besides the handlers in `server/module.go` and `server/events.go`, a module can implement `BlockChangeHandler` (`OnBlockChange` after any block change), `BlockTickHandler` (`OnBlockTick` for ticks scheduled with `World.ScheduleBlockTick`), `WorldRestoreHandler` (`OnWorldRestore` after `World.Restore`) and `SaveHandler` (`OnSave` called by `/save-all`). `World.Snapshot` and `World.Restore` copy blocks, signs, spawn point and time of day in and out of a `server.WorldSnapshot`. `Server.TickCount` returns the tick number and `Server.AutoSave` reports whether `/save-on` is active. All of these run on the game loop; a block-change handler should schedule a block tick instead of changing the same block synchronously.
+The launcher passes settings from `wisp.json` as `server.Settings` and rejects unknown keys or wrong types before the module is created. Besides the handlers in `server/module.go` and `server/events.go`, a module can implement `BlockChangeHandler` (`OnBlockChange` after any block change), `BlockTickHandler` (`OnBlockTick` for ticks scheduled with `World.ScheduleBlockTick`), `WorldRestoreHandler` (`OnWorldRestore` after `World.Restore`) and `SaveHandler` (`OnSave` called by `/save-all`). `World.SetBlock` and `World.Fill` work out, as vanilla does, the properties that come from the neighbours: the connections of fences, panes, iron bars and walls, whether a fence gate sits in a wall, the shape of stairs and snowy grass, podzol and mycelium. They are set on the placed block and updated on the blocks beside it, so a line of fences is joined whatever order it is placed in, and the values given for these properties are not kept. `World.Snapshot` and `World.Restore` copy blocks, signs, spawn point and time of day in and out of a `server.WorldSnapshot`. `Server.TickCount` returns the tick number and `Server.AutoSave` reports whether `/save-on` is active. All of these run on the game loop; a block-change handler should schedule a block tick instead of changing the same block synchronously.
 
 ## Development
 
@@ -148,6 +148,15 @@ Run it in the directory the bundler was unpacked to:
 
 ```sh
 java -cp "META-INF/versions/26.4/server-26.4.jar:$(find META-INF/libraries -name '*.jar' | tr '\n' :)" <repo>/tools/genlight/GenLight.java <repo>/server/blocklight.bin
+```
+
+`server/blockshape.bin` (for each block state, what the shape update needs: sturdy faces, the
+kind of block and its tags, and which wall test shapes it covers from above) is written the same
+way by `tools/genshape/GenShape.java`. Its second argument writes `server/testdata/shapes.txt.gz`,
+vanilla's own shape update on random neighbourhoods, which the tests compare with the server's:
+
+```sh
+java -cp "META-INF/versions/26.4/server-26.4.jar:$(find META-INF/libraries -name '*.jar' | tr '\n' :)" <repo>/tools/genshape/GenShape.java <repo>/server/blockshape.bin <repo>/server/testdata/shapes.txt.gz
 ```
 
 `server/itemstack.tsv` comes from the item data Minestom uses, which its generator reads from

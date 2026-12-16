@@ -122,7 +122,7 @@ func init() {
 }
 ```
 
-ランチャーは `wisp.json` の設定を `server.Settings` として渡し、モジュールを作る前に不明なキーや型の違う値を拒否します。`server/module.go` と `server/events.go` のハンドラのほかに、`BlockChangeHandler`（どのブロック変更の後にも呼ばれる `OnBlockChange`）、`BlockTickHandler`（`World.ScheduleBlockTick` で予約したティックの `OnBlockTick`）、`WorldRestoreHandler`（`World.Restore` の後の `OnWorldRestore`）、`SaveHandler`（`/save-all` から呼ばれる `OnSave`）を実装できます。`World.Snapshot` と `World.Restore` はブロック・看板・スポーン地点・時刻を `server.WorldSnapshot` として出し入れします。`Server.TickCount` は現在のティック番号、`Server.AutoSave` は `/save-on` が有効かどうかを返します。どれもゲームループ上で動くので、ブロック変更ハンドラでは同じブロックを同期的に変えず、ブロックティックを予約します。
+ランチャーは `wisp.json` の設定を `server.Settings` として渡し、モジュールを作る前に不明なキーや型の違う値を拒否します。`server/module.go` と `server/events.go` のハンドラのほかに、`BlockChangeHandler`（どのブロック変更の後にも呼ばれる `OnBlockChange`）、`BlockTickHandler`（`World.ScheduleBlockTick` で予約したティックの `OnBlockTick`）、`WorldRestoreHandler`（`World.Restore` の後の `OnWorldRestore`）、`SaveHandler`（`/save-all` から呼ばれる `OnSave`）を実装できます。`World.SetBlock` と `World.Fill` は、バニラと同じく隣のブロックから決まる性質（柵・板ガラス・鉄格子・塀のつながり、フェンスゲートが塀に収まっているか、階段の形、草ブロック・ポドゾル・菌糸の雪）を、置いたブロックに付け、隣のブロックでも付け直します。柵の列はどの順に置いてもつながり、これらの性質に渡した値は使いません。`World.Snapshot` と `World.Restore` はブロック・看板・スポーン地点・時刻を `server.WorldSnapshot` として出し入れします。`Server.TickCount` は現在のティック番号、`Server.AutoSave` は `/save-on` が有効かどうかを返します。どれもゲームループ上で動くので、ブロック変更ハンドラでは同じブロックを同期的に変えず、ブロックティックを予約します。
 
 ## 開発
 
@@ -148,6 +148,15 @@ bundler を展開したディレクトリで実行します。
 
 ```sh
 java -cp "META-INF/versions/26.4/server-26.4.jar:$(find META-INF/libraries -name '*.jar' | tr '\n' :)" <repo>/tools/genlight/GenLight.java <repo>/server/blocklight.bin
+```
+
+`server/blockshape.bin`（ブロックの状態ごとの、形の決め直しに要る情報：しっかりした面、ブロックの種類とタグ、
+上に置いたときに塀の判定用の形を覆うか）は、同じ手順で `tools/genshape/GenShape.java` が書き出します。
+2つ目の引数を付けると、バニラ自身に乱数の配置で形を決めさせた結果を `server/testdata/shapes.txt.gz` に書き、
+テストがサーバーの結果と突き合わせます。
+
+```sh
+java -cp "META-INF/versions/26.4/server-26.4.jar:$(find META-INF/libraries -name '*.jar' | tr '\n' :)" <repo>/tools/genshape/GenShape.java <repo>/server/blockshape.bin <repo>/server/testdata/shapes.txt.gz
 ```
 
 `server/itemstack.tsv` は Minestom が使うアイテムのデータから作っています。そのデータは
