@@ -6,7 +6,7 @@ import "testing"
 var entityMetaKinds = []EntityKind{
 	KindArmorStand, KindVillager, KindItem, KindArrow, KindSnowball, KindFireball,
 	KindSmallFireball, KindFirework, KindFallingBlock, KindTNT, KindBlockDisplay,
-	KindItemDisplay, KindTextDisplay, KindInteraction, KindWindCharge, KindEnderPearl,
+	KindItemDisplay, KindTextDisplay, KindInteraction, KindWindCharge, KindEnderPearl, KindEgg,
 }
 
 // TestSetEntityDataMatchesVanilla parses every set_entity_data the server builds and checks

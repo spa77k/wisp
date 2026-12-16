@@ -772,6 +772,14 @@ func TestProjectileHits(t *testing.T) {
 	}
 	stand.Remove()
 
+	m.hits = nil
+	egg := ts.World().LaunchProjectile(KindEgg, Location{X: 0.5, Y: 66, Z: 0.5}, 0.8, 0, 0, a)
+	ts.Tick(1)
+	if loc := egg.Location(); loc.X < 1.2 {
+		t.Fatalf("the egg did not fly: %v", loc)
+	}
+	egg.Remove()
+
 	// a wall in the way
 	ts.Move(b, 40, 65, 40)
 	ts.World().Fill(10, 50, -3, 10, 70, 3, MustBlock("stone"))

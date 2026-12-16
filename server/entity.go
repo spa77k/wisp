@@ -18,6 +18,7 @@ const (
 	KindItem          EntityKind = "item"
 	KindArrow         EntityKind = "arrow"
 	KindSnowball      EntityKind = "snowball"
+	KindEgg           EntityKind = "egg"
 	KindFireball      EntityKind = "fireball"
 	KindSmallFireball EntityKind = "small_fireball"
 	KindFirework      EntityKind = "firework_rocket"
@@ -84,7 +85,7 @@ func (w *World) SpawnEntity(kind EntityKind, loc Location) *Entity {
 		x: loc.X, y: loc.Y, z: loc.Z, yaw: loc.Yaw, pitch: loc.Pitch}
 	e.lastX, e.lastY, e.lastZ = e.x, e.y, e.z
 	switch kind {
-	case KindItem, KindArrow, KindSnowball, KindFallingBlock, KindTNT, KindEnderPearl:
+	case KindItem, KindArrow, KindSnowball, KindEgg, KindFallingBlock, KindTNT, KindEnderPearl:
 		e.physics = true
 	case KindFireball, KindSmallFireball, KindFirework, KindWindCharge:
 		e.physics = true

@@ -16,7 +16,7 @@ func entityPhysicsOf(k EntityKind) (gravity, drag, friction float64) {
 		return 0.04, 0.98, 0.6 // ItemEntity, FallingBlockEntity, PrimedTnt
 	case KindArrow:
 		return 0.05, 0.99, 0.6 // AbstractArrow
-	case KindSnowball, KindEnderPearl:
+	case KindSnowball, KindEgg, KindEnderPearl:
 		return 0.03, 0.99, 0.6 // ThrowableProjectile
 	case KindFireball, KindSmallFireball, KindWindCharge:
 		return 0, 0.95, 0 // AbstractHurtingProjectile
@@ -41,7 +41,7 @@ func accelerationOf(k EntityKind) float64 {
 // projectileKind reports whether the entity flies and reports hits.
 func projectileKind(k EntityKind) bool {
 	switch k {
-	case KindArrow, KindSnowball, KindFireball, KindSmallFireball, KindWindCharge, KindEnderPearl:
+	case KindArrow, KindSnowball, KindEgg, KindFireball, KindSmallFireball, KindWindCharge, KindEnderPearl:
 		return true
 	}
 	return false
