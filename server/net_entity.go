@@ -7,7 +7,8 @@ import (
 
 // Network side of entities, player visibility, cameras and explosions.
 //
-// Entity types, the metadata indices and the packet shapes are the 26.x ones; where the three
+// Entity types and the packet shapes are the 26.x ones. Metadata indices and value types come
+// from the generated vanilla table (entitymeta_gen.go), one per version. Where the three
 // supported versions differ (entity movement, explosions) the packet is built per version.
 
 func randomUUID() UUID {
@@ -204,25 +205,34 @@ func packLP(v float64) int64 {
 	return int64(math.Round((v*0.5 + 0.5) * 32766))
 }
 
-// entityMeta writes one metadata entry header: its index and value type.
-func entityMeta(w *writer, index byte, typ int32) {
+// entityMeta writes one metadata entry header. The index and the value type are the vanilla
+// data item named field on entity (an entity id such as "armor_stand" or "player") for this version.
+func entityMeta(w *writer, v *version, entity, field string) {
+	index, typ := v.entityMetaField(entity, field)
 	w.u8(index)
 	w.varint(typ)
 }
 
-// Metadata value types (vanilla EntityDataSerializers).
-const (
-	metaByte         = 0
-	metaVarInt       = 1
-	metaFloat        = 3
-	metaComponent    = 5
-	metaOptComponent = 6
-	metaItemStack    = 7
-	metaBoolean      = 8
-	metaBlockState   = 14
-	metaPose         = 20
-	metaVector3      = 39
-)
+// entityMetaField returns the protocol index and serializer id of one data item. The item is
+// looked up on the entity type's class and then on each superclass that defines data of its own.
+func (v *version) entityMetaField(entity, field string) (byte, int32) {
+	classes := entityMetaClasses[v.packetIndex]
+	class := entityMetaOwner[v.packetIndex][entity]
+	for range 64 {
+		if class == "" {
+			break
+		}
+		c, ok := classes[class]
+		if !ok {
+			break
+		}
+		if f, ok := c.fields[field]; ok {
+			return f.index, f.typ
+		}
+		class = c.parent
+	}
+	panic("entity metadata " + v.name + " " + entity + "." + field)
+}
 
 // metaPacket builds Set Entity Data with the entity's values. It is nil when there is nothing
 // to send (every value at its default).
@@ -241,29 +251,30 @@ func (e *Entity) metaPacket(v *version) []byte {
 	if e.glowing {
 		flags |= 0x40
 	}
+	id := string(e.kind)
 	if flags != 0 {
-		entityMeta(w, 0, metaByte)
+		entityMeta(w, v, id, "DATA_SHARED_FLAGS_ID")
 		w.u8(flags)
 		n++
 	}
 	if e.name != nil {
-		entityMeta(w, 2, metaOptComponent)
+		entityMeta(w, v, id, "DATA_CUSTOM_NAME")
 		w.bool(true)
 		w.b = append(w.b, e.name.nbt()...)
 		n++
 	}
 	if e.nameVisible {
-		entityMeta(w, 3, metaBoolean)
+		entityMeta(w, v, id, "DATA_CUSTOM_NAME_VISIBLE")
 		w.bool(true)
 		n++
 	}
 	if e.silent {
-		entityMeta(w, 4, metaBoolean)
+		entityMeta(w, v, id, "DATA_SILENT")
 		w.bool(true)
 		n++
 	}
 	if e.noGravity {
-		entityMeta(w, 5, metaBoolean)
+		entityMeta(w, v, id, "DATA_NO_GRAVITY")
 		w.bool(true)
 		n++
 	}
@@ -284,51 +295,51 @@ func (e *Entity) metaPacket(v *version) []byte {
 			f |= 0x10
 		}
 		if f != 0 {
-			entityMeta(w, 15, metaByte) // ArmorStand flags (after LivingEntity 8-14)
+			entityMeta(w, v, id, "DATA_CLIENT_FLAGS")
 			w.u8(f)
 			n++
 		}
 	case KindItem:
 		if !e.item.IsEmpty() {
-			entityMeta(w, 8, metaItemStack)
+			entityMeta(w, v, id, "DATA_ITEM")
 			v.writeItem(w, e.item)
 			n++
 		}
 	case KindTNT:
-		entityMeta(w, 8, metaVarInt) // fuse
+		entityMeta(w, v, id, "DATA_FUSE_ID")
 		w.varint(int32(e.fuse))
-		entityMeta(w, 9, metaBlockState) // block shown
+		entityMeta(w, v, id, "DATA_BLOCK_STATE_ID")
 		w.varint(int32(v.block(MustBlock("tnt"))))
 		n += 2
 	case KindFirework:
-		entityMeta(w, 8, metaItemStack)
+		entityMeta(w, v, id, "DATA_ID_FIREWORKS_ITEM")
 		e.writeFireworkItem(v, w)
 		n++
 	case KindInteraction:
 		if e.width > 0 {
-			entityMeta(w, 8, metaFloat)
+			entityMeta(w, v, id, "DATA_WIDTH_ID")
 			w.f32(e.width)
-			entityMeta(w, 9, metaFloat)
+			entityMeta(w, v, id, "DATA_HEIGHT_ID")
 			w.f32(e.height)
 			n += 2
 		}
 	case KindBlockDisplay:
-		entityMeta(w, 23, metaBlockState) // displayed block
+		entityMeta(w, v, id, "DATA_BLOCK_STATE_ID")
 		w.varint(int32(v.block(e.block)))
 		n++
-		e.writeDisplayScale(w, &n)
+		e.writeDisplayScale(v, w, &n)
 	case KindItemDisplay:
-		entityMeta(w, 23, metaItemStack)
+		entityMeta(w, v, id, "DATA_ITEM_STACK_ID")
 		v.writeItem(w, e.item)
 		n++
-		e.writeDisplayScale(w, &n)
+		e.writeDisplayScale(v, w, &n)
 	case KindTextDisplay:
 		if e.text != nil {
-			entityMeta(w, 23, metaComponent)
+			entityMeta(w, v, id, "DATA_TEXT_ID")
 			w.b = append(w.b, e.text.nbt()...)
 			n++
 		}
-		e.writeDisplayScale(w, &n)
+		e.writeDisplayScale(v, w, &n)
 	}
 
 	if n == 0 {
@@ -338,8 +349,8 @@ func (e *Entity) metaPacket(v *version) []byte {
 	return packet(v.playID("minecraft:set_entity_data"), w.b)
 }
 
-// writeDisplayScale adds the Display scale (relative index 4, absolute 12).
-func (e *Entity) writeDisplayScale(w *writer, n *int) {
+// writeDisplayScale adds the Display scale (DATA_SCALE_ID) when it is not 1.
+func (e *Entity) writeDisplayScale(v *version, w *writer, n *int) {
 	s := e.scale
 	if s == 0 {
 		s = 1
@@ -347,7 +358,7 @@ func (e *Entity) writeDisplayScale(w *writer, n *int) {
 	if s == 1 {
 		return
 	}
-	entityMeta(w, 12, metaVector3)
+	entityMeta(w, v, string(e.kind), "DATA_SCALE_ID")
 	w.f32(s)
 	w.f32(s)
 	w.f32(s)
@@ -613,18 +624,18 @@ func (v *version) playerMetaPacket(p *Player) []byte {
 	if _, ok := p.effects["glowing"]; ok {
 		flags |= 0x40
 	}
-	entityMeta(w, 0, metaByte)
+	entityMeta(w, v, "player", "DATA_SHARED_FLAGS_ID")
 	w.u8(flags)
 	pose := int32(0) // standing
 	if p.sneaking {
 		pose = 5 // crouching
 	}
-	entityMeta(w, 6, metaPose)
+	entityMeta(w, v, "player", "DATA_POSE")
 	w.varint(pose)
-	entityMeta(w, 8, metaByte) // LivingEntity flags: the item in use
+	entityMeta(w, v, "player", "DATA_LIVING_ENTITY_FLAGS")
 	w.u8(livingFlags(p))
-	entityMeta(w, 16, metaByte) // displayed skin layers
-	w.u8(0x7f)                  // all of them
+	entityMeta(w, v, "player", "DATA_PLAYER_MODE_CUSTOMISATION")
+	w.u8(0x7f) // all skin layers
 	w.u8(0xff)
 	return packet(v.playID("minecraft:set_entity_data"), w.b)
 }
@@ -738,7 +749,7 @@ func livingFlags(p *Player) byte {
 func (v *version) livingFlagsPacket(p *Player) []byte {
 	w := newWriter()
 	w.varint(p.eid)
-	entityMeta(w, 8, metaByte)
+	entityMeta(w, v, "player", "DATA_LIVING_ENTITY_FLAGS")
 	w.u8(livingFlags(p))
 	w.u8(0xff)
 	return packet(v.playID("minecraft:set_entity_data"), w.b)
