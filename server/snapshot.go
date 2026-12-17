@@ -92,7 +92,7 @@ func (w *World) Snapshot() WorldSnapshot {
 // pending block ticks are all replaced. Players online are sent the restored world again.
 func (w *World) Restore(snap WorldSnapshot) {
 	w.chunks = map[chunkPos]*chunk{}
-	w.emptyCache = map[chunkPos]*chunkCache{}
+	w.cache = map[chunkPos]*chunkCache{}
 	w.derivedBlocks = 0
 	w.signs = map[blockPos]*Sign{}
 	w.blockEntities = map[blockPos]BlockEntity{}

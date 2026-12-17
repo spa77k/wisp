@@ -36,12 +36,6 @@ type version struct {
 
 	namesOnce sync.Once
 	playNames map[int32]string // clientbound play packet names by id, for logs
-
-	// the packet of a chunk without blocks, signs or light around it, at 0 0, and where its
-	// coordinates start
-	emptyChunkOnce sync.Once
-	emptyChunk     []byte
-	emptyChunkAt   int
 }
 
 // versions are the supported versions, oldest first. Each connection keeps a pointer to one.

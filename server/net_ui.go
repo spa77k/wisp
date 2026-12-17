@@ -1,11 +1,6 @@
 package server
 
-import (
-	"bytes"
-	"encoding/json"
-	"reflect"
-	"strings"
-)
+import "strings"
 
 // Network side of titles, the player list, sounds, particles, boss bars, scoreboards, effects,
 // attributes, experience, resource packs, time, weather and signs. The packets are built in
@@ -44,10 +39,6 @@ func (p *Player) sendTabList(header, footer Component) {
 
 // ---- sounds and particles ----
 
-func (p *Player) sendSound(name, category string, x, y, z float64, volume, pitch float32) {
-	p.conn.send(p.ver.soundPacket(name, category, x, y, z, volume, pitch))
-}
-
 func (p *Player) sendParticle(pt Particle) {
 	if pkt := p.ver.particlePacket(pt); pkt != nil {
 		p.conn.send(pkt)
@@ -63,51 +54,6 @@ func (p *Player) sendBossBarTitle(b *BossBar)    { p.conn.send(p.ver.bossBarPack
 func (p *Player) sendBossBarStyle(b *BossBar)    { p.conn.send(p.ver.bossBarPacket(4, b)) }
 
 // ---- sidebar ----
-
-// sameComponent reports whether two components would look the same to a client.
-func sameComponent(a, b Component) bool {
-	if len(a) == 0 || len(b) == 0 {
-		return len(a) == 0 && len(b) == 0
-	}
-	if reflect.ValueOf(a).UnsafePointer() == reflect.ValueOf(b).UnsafePointer() {
-		return true // the same map
-	}
-	// plain text, the usual case, needs no encoding
-	if len(a) == 1 && len(b) == 1 {
-		ta, okA := a["text"].(string)
-		tb, okB := b["text"].(string)
-		if okA && okB {
-			return ta == tb
-		}
-	}
-	ja, err := json.Marshal(a)
-	if err != nil {
-		return false
-	}
-	jb, err := json.Marshal(b)
-	if err != nil {
-		return false
-	}
-	return bytes.Equal(ja, jb)
-}
-
-// componentKey returns a string that is the same for components that look the same to a
-// client, taken now: a later change to the component's map does not change it.
-func componentKey(c Component) string {
-	if len(c) == 0 {
-		return ""
-	}
-	if len(c) == 1 {
-		if t, ok := c["text"].(string); ok {
-			return "t" + t
-		}
-	}
-	j, err := json.Marshal(c)
-	if err != nil {
-		return "!" // never equal to a key that encoded
-	}
-	return "j" + string(j)
-}
 
 // sendSidebar creates the sidebar or sends only the lines that changed from old.
 func (p *Player) sendSidebar(old *sidebarState) {

@@ -139,9 +139,10 @@ func (v *version) damageEventPacket(target, typ, source int32, x, y, z float64, 
 }
 
 func (v *version) combatKillPacket(eid int32, msg Component) []byte {
-	return packet(v.playID("minecraft:player_combat_kill"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:player_combat_kill"), func(w *writer) {
 		w.varint(eid)
-	}), msg.nbt())
+		w.component(msg)
+	})
 }
 
 // respawnPacket sends the player to the overworld spawn with their game mode. 26.4 dropped the

@@ -78,6 +78,7 @@ type Server struct {
 	// owned by the game loop
 	events   chan event
 	players  map[int32]*Player
+	byUUID   map[UUID]*Player
 	tick     int64
 	tps      tpsMeter
 	autoSave bool
@@ -105,6 +106,7 @@ func New(cfg Config, log *Logger) (*Server, error) {
 		authSem:  make(chan struct{}, 32),
 		events:   make(chan event, 4096),
 		players:  map[int32]*Player{},
+		byUUID:   map[UUID]*Player{},
 		autoSave: true,
 		stopCh:   make(chan struct{}),
 		loopDone: make(chan struct{}),
@@ -265,35 +267,51 @@ func (s *Server) Player(name string) *Player {
 	return nil
 }
 
+// PlayerByUUID finds an online player by UUID, or returns nil.
+func (s *Server) PlayerByUUID(id UUID) *Player { return s.byUUID[id] }
+
 // Broadcast sends a chat message to every player and the log.
 func (s *Server) Broadcast(msg Component) {
 	s.log.Infof("%s", msg.PlainText())
-	var built [3][]byte
+	var pv perVersion
 	for _, p := range s.players {
 		if p.messages != nil {
 			p.messages = append(p.messages, msg)
 		}
-		i := p.ver.packetIndex
-		if built[i] == nil {
-			built[i] = p.ver.systemChatPacket(msg, false)
-		}
-		p.conn.send(built[i])
+		pv.send(p, func(v *version) []byte { return v.systemChatPacket(msg, false) })
 	}
 }
 
-// broadcastPacket builds one packet per version that is online and sends it to those players.
-// Packets are shared between connections of the same version.
+// broadcastPacket sends a packet, built once per version, to every player but except that
+// passes filter (nil for all).
 func (s *Server) broadcastPacket(build func(v *version) []byte, except *Player, filter func(*Player) bool) {
-	var built [3][]byte
+	var pv perVersion
 	for _, p := range s.players {
-		if p == except || (filter != nil && !filter(p)) {
-			continue
+		if p != except && (filter == nil || filter(p)) {
+			pv.send(p, build)
 		}
-		i := p.ver.packetIndex
-		if built[i] == nil {
-			built[i] = build(p.ver)
-		}
-		p.conn.send(built[i])
+	}
+}
+
+// perVersion builds a packet at most once per version, for sending one packet to many
+// players: players on the same version share its bytes. A nil packet is not sent.
+type perVersion struct {
+	built [len(versions)][]byte
+	done  [len(versions)]bool
+}
+
+func (pv *perVersion) get(v *version, build func(v *version) []byte) []byte {
+	i := v.packetIndex
+	if !pv.done[i] {
+		pv.built[i], pv.done[i] = build(v), true
+	}
+	return pv.built[i]
+}
+
+// send sends the packet for p's version to p.
+func (pv *perVersion) send(p *Player, build func(v *version) []byte) {
+	if pkt := pv.get(p.ver, build); pkt != nil {
+		p.conn.send(pkt)
 	}
 }
 

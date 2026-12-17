@@ -1,6 +1,9 @@
 package server
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"math/bits"
+)
 
 // Packet builders for the play, configuration and login states. Each version builds the packet
 // with the ids and fields it uses, looked up by packet name (see packets_gen.go).
@@ -76,7 +79,7 @@ func (v *version) levelChunksLoadStartPacket() []byte {
 }
 
 func (v *version) chunkBatchStartPacket() []byte {
-	return packet(v.playID("minecraft:chunk_batch_start"))
+	return buildPacket(v.playID("minecraft:chunk_batch_start"), func(*writer) {})
 }
 
 func (v *version) chunkBatchFinishedPacket(n int32) []byte {
@@ -118,11 +121,14 @@ func (v *version) keepAlivePacket(id int64) []byte {
 }
 
 func (v *version) disconnectPacket(reason Component) []byte {
-	return packet(v.playID("minecraft:disconnect"), reason.nbt())
+	return buildPacket(v.playID("minecraft:disconnect"), func(w *writer) { w.component(reason) })
 }
 
 func (v *version) systemChatPacket(msg Component, actionBar bool) []byte {
-	return packet(v.playID("minecraft:system_chat"), msg.nbt(), body(func(w *writer) { w.bool(actionBar) }))
+	return buildPacket(v.playID("minecraft:system_chat"), func(w *writer) {
+		w.component(msg)
+		w.bool(actionBar)
+	})
 }
 
 func (v *version) blockChangePacket(x, y, z int, state BlockState) []byte {
@@ -135,13 +141,17 @@ func (v *version) blockChangePacket(x, y, z int, state BlockState) []byte {
 // sectionBlocksPacket is Section Blocks Update: the section position as a long (x and z 22
 // bits, y 20 bits), the count, then per block a varlong of state << 12 | x << 8 | z << 4 | y.
 // Its layout is the same in 26.2, 26.3 and 26.4.
-func (v *version) sectionBlocksPacket(k sectionKey, ps []blockPos, states []BlockState) []byte {
+// The n blocks sent are the bits of changed (index y<<8 | z<<4 | x), as they are in sec.
+func (v *version) sectionBlocksPacket(k sectionKey, changed *[64]uint64, n int, sec *section) []byte {
 	return buildPacket(v.playID("minecraft:section_blocks_update"), func(w *writer) {
 		w.i64(int64(uint64(uint32(k.x))&0x3fffff<<42 | uint64(uint32(k.z))&0x3fffff<<20 | uint64(uint32(k.y))&0xfffff))
-		w.varint(int32(len(ps)))
-		for i, p := range ps {
-			rel := int64((p.x&15)<<8 | (p.z&15)<<4 | p.y&15)
-			w.varlong(int64(v.block(states[i]))<<12 | rel)
+		w.varint(int32(n))
+		for j, word := range changed {
+			for ; word != 0; word &= word - 1 {
+				i := j<<6 | bits.TrailingZeros64(word)
+				rel := int64((i&15)<<8 | (i>>4&15)<<4 | i>>8)
+				w.varlong(int64(v.block(sec.at(i)))<<12 | rel)
+			}
 		}
 	})
 }
@@ -384,7 +394,7 @@ func (v *version) featureFlagsPacket() []byte {
 }
 
 func (v *version) finishConfigurationPacket() []byte {
-	return packet(v.configID("minecraft:finish_configuration"))
+	return buildPacket(v.configID("minecraft:finish_configuration"), func(*writer) {})
 }
 
 // ---- login ----

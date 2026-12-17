@@ -181,11 +181,8 @@ func (s *Server) handle(e event) {
 
 func (s *Server) join(p *Player) {
 	// the same account is already online: the old connection goes
-	for _, old := range s.players {
-		if old.uuid == p.uuid {
-			old.Kick(Translate("multiplayer.disconnect.duplicate_login"))
-			break
-		}
+	if old := s.byUUID[p.uuid]; old != nil {
+		old.Kick(Translate("multiplayer.disconnect.duplicate_login"))
 	}
 	if len(s.players) >= s.cfg.MaxPlayers {
 		p.conn.kickLater(p.ver.disconnectPacket(Translate("multiplayer.disconnect.server_full")))
@@ -197,7 +194,7 @@ func (s *Server) join(p *Player) {
 	spawn := s.world.spawn
 	p.x, p.y, p.z, p.yaw, p.pitch = spawn.X, spawn.Y, spawn.Z, spawn.Yaw, spawn.Pitch
 	p.lastX, p.lastY, p.lastZ = p.x, p.y, p.z
-	p.rotSent = false
+	p.sentYaw, p.sentPitch = angle8(p.yaw), angle8(p.pitch) // as the others are about to spawn it
 	p.tid = 1
 	p.pendingTeleport = true
 	p.op = s.access.isOp(p.uuid, p.name)
@@ -221,13 +218,13 @@ func (s *Server) join(p *Player) {
 		c.send(v.playerInfoPacket(existing))
 		for _, other := range existing {
 			if p.seesBody(other) {
-				other.rotSent = false
 				c.send(v.spawnEntityPacket(other))
 				c.send(v.playerMetaPacket(other))
 			}
 		}
 	}
 	s.players[p.eid] = p
+	s.byUUID[p.uuid] = p
 	p.online = true
 	s.online.Store(int32(len(s.players)))
 
@@ -269,6 +266,7 @@ func (s *Server) removePlayer(p *Player, reason Component) {
 		delete(b.players, p)
 	}
 	delete(s.players, p.eid)
+	delete(s.byUUID, p.uuid)
 	s.forgetPlayer(p)
 	s.online.Store(int32(len(s.players)))
 	s.broadcastPacket(func(v *version) []byte { return v.playerRemovePacket(p.uuid) }, nil, nil)
@@ -343,9 +341,7 @@ func (s *Server) broadcastMove(p *Player, moved, rotated bool) {
 		fz := math.Round((p.z - p.lastZ) * 4096)
 		switch {
 		case math.Abs(fx) > 32767 || math.Abs(fy) > 32767 || math.Abs(fz) > 32767:
-			s.broadcastPacket(func(v *version) []byte { return v.playerPositionSyncPacket(p) }, p, nil)
-			p.lastX, p.lastY, p.lastZ = p.x, p.y, p.z
-			p.rotSent = false // the head is not synced: send the rotation again
+			p.syncPosition()
 		case fx != 0 || fy != 0 || fz != 0:
 			dx, dy, dz = int16(fx), int16(fy), int16(fz)
 			posChanged = true
@@ -353,12 +349,9 @@ func (s *Server) broadcastMove(p *Player, moved, rotated bool) {
 		}
 		// a move that rounds to nothing is kept in the difference to the next one
 	}
-	var rotChanged, headChanged bool
 	yaw, pitch := angle8(p.yaw), angle8(p.pitch)
-	if rotated {
-		headChanged = !p.rotSent || yaw != p.sentYaw
-		rotChanged = headChanged || pitch != p.sentPitch
-	}
+	headChanged := rotated && yaw != p.sentYaw
+	rotChanged := rotated && (headChanged || pitch != p.sentPitch)
 	switch {
 	case posChanged && rotChanged:
 		s.broadcastPacket(func(v *version) []byte { return v.relMoveRotPacket(p, dx, dy, dz) }, p, nil)
@@ -371,7 +364,7 @@ func (s *Server) broadcastMove(p *Player, moved, rotated bool) {
 		s.broadcastPacket(func(v *version) []byte { return v.headRotationPacket(p) }, p, nil)
 	}
 	if rotChanged {
-		p.rotSent, p.sentYaw, p.sentPitch = true, yaw, pitch
+		p.sentYaw, p.sentPitch = yaw, pitch
 	}
 }
 

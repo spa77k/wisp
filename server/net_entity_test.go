@@ -539,7 +539,7 @@ func TestCollectPacketUsesViewerVersion(t *testing.T) {
 			picker := players[pickerVer.packetIndex]
 			e := s.world.DropItem(Location{X: 0.5, Y: 65, Z: 0.5}, NewItem("diamond", 3), 0, 0, 0)
 			for _, p := range players {
-				if !e.seen[p.eid] {
+				if !e.seen[p] {
 					t.Fatalf("%s does not see the item", p.ver.name)
 				}
 				take(t, p.conn)

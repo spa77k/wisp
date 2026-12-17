@@ -184,7 +184,7 @@ func (v *version) openScreenPacket(windowID int, kind int32, title Component) []
 	return buildPacket(v.playID("minecraft:open_screen"), func(w *writer) {
 		w.varint(int32(windowID))
 		w.varint(kind)
-		w.b = append(w.b, title.nbt()...)
+		w.component(title)
 	})
 }
 

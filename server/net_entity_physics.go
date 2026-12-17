@@ -143,11 +143,7 @@ func (w *World) stepFirework(e *Entity) {
 // explodeFirework shows the explosion (the client draws it from the item's fireworks) and
 // removes the rocket.
 func (w *World) explodeFirework(e *Entity) {
-	for id := range e.seen {
-		if p := e.s.players[id]; p != nil {
-			p.conn.send(p.ver.entityEventPacket(e.eid, 17))
-		}
-	}
+	e.sendToSeen(func(v *version) []byte { return v.entityEventPacket(e.eid, 17) })
 	e.Remove()
 }
 

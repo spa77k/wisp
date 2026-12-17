@@ -63,25 +63,31 @@ func TestSectionHasBlocks(t *testing.T) {
 	}
 }
 
-// TestEmptyChunkCache caches the packets of empty chunks next to blocks, and only those, and
-// drops them when the blocks around change.
-func TestEmptyChunkCache(t *testing.T) {
+// TestChunkCache caches the light and packets of chunks with blocks in or around them, and
+// only those, and drops them when the blocks around change.
+func TestChunkCache(t *testing.T) {
 	s := newTestServer(t, Config{})
 	w := s.world
 	w.SetBlock(15, 64, 15, MustBlock("glowstone"))
 	for _, v := range versions {
-		for _, pos := range []chunkPos{{1, 0}, {1, 1}, {-1, -1}, {5, 5}, {-7, 3}} {
+		for _, pos := range []chunkPos{{0, 0}, {1, 0}, {1, 1}, {-1, -1}, {5, 5}, {-7, 3}} {
 			got := w.chunkPacket(pos.x, pos.z, v)
-			l := w.light(pos.x, pos.z)
-			if want := w.buildChunkPacket(pos.x, pos.z, v, &l); !bytes.Equal(got, want) {
+			var l *chunkLight
+			if w.blocksNear(pos) {
+				l = w.light(pos.x, pos.z)
+			}
+			if want := w.buildChunkPacket(pos.x, pos.z, v, l); !bytes.Equal(got, want) {
 				t.Fatalf("%s: chunk %v differs from a fresh build", v.name, pos)
+			}
+			if len(got) != cap(got) {
+				t.Fatal("chunk packet shares a larger buffer")
 			}
 		}
 	}
-	if w.emptyCache[chunkPos{1, 1}] == nil || w.emptyCache[chunkPos{-1, -1}] == nil {
-		t.Fatal("empty chunks next to blocks not cached")
+	if w.cache[chunkPos{1, 1}] == nil || w.cache[chunkPos{-1, -1}] == nil {
+		t.Fatal("chunks next to blocks not cached")
 	}
-	if _, ok := w.emptyCache[chunkPos{5, 5}]; ok {
+	if _, ok := w.cache[chunkPos{5, 5}]; ok {
 		t.Fatal("a chunk with nothing around it was cached")
 	}
 	cached := w.chunkPacket(1, 1, defaultVersion)
@@ -89,37 +95,49 @@ func TestEmptyChunkCache(t *testing.T) {
 		t.Fatal("cached packet not reused")
 	}
 	w.SetBlock(15, 65, 15, MustBlock("stone"))
-	if w.emptyCache[chunkPos{1, 1}] != nil {
+	if w.cache[chunkPos{1, 1}] != nil || w.cache[chunkPos{0, 0}] != nil {
 		t.Fatal("cache kept after a change next to it")
+	}
+	w.chunkPacket(1, 1, defaultVersion)
+	w.SetBlock(15, 66, 15, MustBlock("stone"))
+	if w.cache[chunkPos{1, 1}] != nil {
+		t.Fatal("cache made after a change kept after the next one")
 	}
 	w.SetBlock(15, 64, 15, Air)
 	w.SetBlock(15, 65, 15, Air)
+	w.SetBlock(15, 66, 15, Air)
 	w.chunkPacket(1, 1, defaultVersion)
-	if len(w.chunks) != 0 || len(w.emptyCache) != 0 {
-		t.Fatalf("%d chunks and %d cached empty chunks left in an empty world", len(w.chunks), len(w.emptyCache))
-	}
-}
-
-// TestEmptyChunkTemplate builds the same packet as the full build for chunks with nothing.
-func TestEmptyChunkTemplate(t *testing.T) {
-	s := newTestServer(t, Config{})
-	w := s.world
-	for _, v := range versions {
-		for _, pos := range []chunkPos{{0, 0}, {-1, 1}, {1 << 20, -(1 << 20)}, {-maxChunkCoord, maxChunkCoord}} {
-			got := v.emptyChunkPacket(pos.x, pos.z)
-			if want := w.buildChunkPacket(pos.x, pos.z, v, &noLight); !bytes.Equal(got, want) {
-				t.Fatalf("%s: empty chunk %v differs", v.name, pos)
-			}
-			if len(got) != cap(got) {
-				t.Fatal("empty chunk packet shares a larger buffer")
-			}
-		}
+	if len(w.chunks) != 0 || len(w.cache) != 0 {
+		t.Fatalf("%d chunks and %d cached chunks left in an empty world", len(w.chunks), len(w.cache))
 	}
 	// text of a sign standing in an empty chunk is still sent
 	w.SetSign(100, 64, 100, Sign{Front: [4]Component{Text("x")}})
-	l := w.light(6, 6)
-	if got, want := w.chunkPacket(6, 6, defaultVersion), w.buildChunkPacket(6, 6, defaultVersion, &l); !bytes.Equal(got, want) {
+	if got, want := w.chunkPacket(6, 6, defaultVersion), w.buildChunkPacket(6, 6, defaultVersion, nil); !bytes.Equal(got, want) || len(got) <= len(w.chunkPacket(7, 7, defaultVersion)) {
 		t.Fatal("empty chunk with sign text differs")
+	}
+}
+
+// TestPrepareChunk works out the light and packets that sending the chunk then reuses.
+func TestPrepareChunk(t *testing.T) {
+	s := newTestServer(t, Config{})
+	w := s.world
+	w.PrepareChunk(0, 0) // nothing there: nothing kept
+	if len(w.cache) != 0 {
+		t.Fatal("an empty chunk was prepared")
+	}
+	w.Fill(0, 60, 0, 15, 64, 15, MustBlock("stone"))
+	a := addPlayerVer(s, "A", versions[0])
+	w.SetBlock(1, 65, 1, MustBlock("glowstone"))
+	w.PrepareChunk(0, 0)
+	c := w.cache[chunkPos{0, 0}]
+	if c == nil || c.light == nil || c.packet[0] == nil || c.packet[defaultVersion.packetIndex] != nil {
+		t.Fatalf("prepared %+v", c)
+	}
+	if got := w.chunkPacket(0, 0, a.ver); &got[0] != &c.packet[0][0] {
+		t.Fatal("prepared packet not used")
+	}
+	if fmt.Sprint(*c.light) != fmt.Sprint(*w.light(0, 0)) {
+		t.Fatal("prepared light differs")
 	}
 }
 
@@ -146,9 +164,9 @@ func TestLightCache(t *testing.T) {
 	if _, bl := w.LightAt(5, 61, 5); bl != 0 {
 		t.Fatalf("block light after removing the light = %d", bl)
 	}
-	c := w.chunks[chunkPos{0, 0}]
+	c := w.cache[chunkPos{0, 0}]
 	l := w.light(0, 0)
-	if c.light == nil || fmt.Sprint(*c.light) != fmt.Sprint(l) {
+	if c == nil || c.light == nil || fmt.Sprint(*c.light) != fmt.Sprint(*l) {
 		t.Fatal("cached light differs from a fresh one")
 	}
 }
@@ -235,7 +253,12 @@ func TestSetBlocks(t *testing.T) {
 // TestSectionBlocksPacketNegative packs negative section coordinates as vanilla's SectionPos.
 func TestSectionBlocksPacketNegative(t *testing.T) {
 	for _, v := range versions {
-		pkt := v.sectionBlocksPacket(sectionKey{-2, -4, -3}, []blockPos{{-17, -64, -33}}, []BlockState{MustBlock("stone")})
+		var sec section
+		var changed [64]uint64
+		i := 15<<4 | 15 // -17, -64, -33 in section -2, -4, -3
+		sec.blocks[i] = uint16(MustBlock("stone"))
+		changed[i>>6] |= 1 << (i & 63)
+		pkt := v.sectionBlocksPacket(sectionKey{-2, -4, -3}, &changed, 1, &sec)
 		fs := splitFrames(t, pkt)
 		r := newReader(fs[0].body)
 		pos := r.i64()
@@ -351,11 +374,21 @@ func TestBroadcastMoveCombines(t *testing.T) {
 		// a tiny move is not sent but adds up
 		step(event{kind: evMove, x: a.x + 0.0001, y: a.y, z: a.z, hasPos: true})
 		step(event{kind: evMove, x: a.x + 0.0001, y: a.y, z: a.z, hasPos: true}, move)
-		// after a teleport the same rotation is sent again
+		// a teleport syncs the rotation: the same one is not sent again
 		a.Teleport(a.Location())
 		s.handle(event{kind: evTeleportConfirm, p: a, teleportID: a.tid})
 		take(t, b.conn)
-		step(event{kind: evLook, yaw: 120, pitch: 40, hasRot: true}, look, head)
+		step(event{kind: evLook, yaw: 120, pitch: 40, hasRot: true})
+		step(event{kind: evLook, yaw: 150, pitch: 40, hasRot: true}, look, head)
+		// a teleport that turns the player turns the head too, which 26.4 syncs with it
+		a.Teleport(Location{X: a.x, Y: a.y, Z: a.z, Yaw: 10, Pitch: 40})
+		want := []int32{v.playID("minecraft:entity_position_sync")}
+		if v.protocol < 778 {
+			want = append(want, head)
+		}
+		if got := ids(take(t, b.conn)); fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("%s: teleport sent %x, want %x", v.name, got, want)
+		}
 	}
 }
 
@@ -428,7 +461,7 @@ func TestBossBarUnchanged(t *testing.T) {
 	}
 	take(t, b.conn)
 	bar.SetProgress(0.25)
-	pa, pb := <-a.conn.sendCh, <-b.conn.sendCh
+	pa, pb := pop(a.conn), pop(b.conn)
 	if &pa[0] != &pb[0] {
 		t.Fatal("boss bar packet built once per player")
 	}
@@ -445,7 +478,7 @@ func TestWorldEffectsShared(t *testing.T) {
 		take(t, p.conn)
 	}
 	s.world.PlaySound("minecraft:block.note_block.pling", "master", 0, 65, 0, 1, 1)
-	pa, pb, pc := <-a.conn.sendCh, <-b.conn.sendCh, <-c.conn.sendCh
+	pa, pb, pc := pop(a.conn), pop(b.conn), pop(c.conn)
 	if &pa[0] != &pb[0] {
 		t.Fatal("sound built once per player")
 	}
@@ -459,7 +492,7 @@ func TestWorldEffectsShared(t *testing.T) {
 		t.Fatalf("sounds %v", got)
 	}
 	s.world.SpawnParticle(Particle{Name: "flame", X: 0, Y: 65, Z: 0, Count: 3})
-	pa, pb = <-a.conn.sendCh, <-b.conn.sendCh
+	pa, pb = pop(a.conn), pop(b.conn)
 	if &pa[0] != &pb[0] {
 		t.Fatal("particle built once per player")
 	}
@@ -482,7 +515,7 @@ func TestEntityPacketsShared(t *testing.T) {
 		"equipment": func() { e.SetEquipment(-1, ItemStack{Type: MustItem("stone"), Count: 1}) },
 	} {
 		f()
-		pa, pb := <-a.conn.sendCh, <-b.conn.sendCh
+		pa, pb := pop(a.conn), pop(b.conn)
 		if &pa[0] != &pb[0] {
 			t.Fatalf("%s built once per player", name)
 		}

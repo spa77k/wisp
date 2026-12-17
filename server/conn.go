@@ -16,7 +16,10 @@ import (
 type Conn struct {
 	nc     net.Conn
 	br     *bufio.Reader
-	sendCh chan []byte
+	mu     sync.Mutex
+	queue  [][]byte      // packets waiting for writeLoop
+	queued int           // bytes in queue
+	wake   chan struct{} // tells writeLoop that queue has packets
 	closed chan struct{}
 	once   sync.Once
 	enc    atomic.Pointer[cfb8] // nil while unencrypted
@@ -24,21 +27,29 @@ type Conn struct {
 	trail  packetTrail          // the last play packets written, for disconnect logs
 }
 
+// maxQueued is how many bytes may wait for a client before it counts as not reading. The
+// packets of one send always go in, so a client is never dropped for a large join.
+const maxQueued = 4 << 20
+
 func newConn(nc net.Conn) *Conn {
-	c := &Conn{
-		nc:     nc,
-		br:     bufio.NewReaderSize(nc, 4096),
-		sendCh: make(chan []byte, 512),
-		closed: make(chan struct{}),
-	}
+	c := newQueue(nc)
+	c.br = bufio.NewReaderSize(nc, 4096)
 	go c.writeLoop()
 	return c
+}
+
+// newQueue returns a connection that queues packets, with nothing writing them yet.
+func newQueue(nc net.Conn) *Conn {
+	return &Conn{nc: nc, wake: make(chan struct{}, 1), closed: make(chan struct{})}
 }
 
 func (c *Conn) close() {
 	c.once.Do(func() {
 		close(c.closed)
 		c.nc.Close()
+		c.mu.Lock()
+		c.queue, c.queued = nil, 0
+		c.mu.Unlock()
 	})
 }
 
@@ -55,80 +66,103 @@ func (c *Conn) kickLater(reason []byte) {
 	time.AfterFunc(100*time.Millisecond, c.close)
 }
 
-func (c *Conn) send(b []byte) bool {
+func (c *Conn) send(b []byte) bool { return c.sendBatch([][]byte{b}) }
+
+// sendBatch queues packets to be written in order. It closes the connection when more than
+// maxQueued bytes are still waiting.
+func (c *Conn) sendBatch(pkts [][]byte) bool {
+	c.mu.Lock()
 	select {
 	case <-c.closed:
+		c.mu.Unlock()
 		return false
 	default:
 	}
-	select {
-	case c.sendCh <- b:
-		return true
-	case <-c.closed:
-		return false
-	default:
+	if c.queued >= maxQueued {
+		c.mu.Unlock()
 		if c.onFull != nil {
 			c.onFull()
 		}
 		c.close()
 		return false
 	}
+	for _, b := range pkts {
+		c.queued += len(b)
+	}
+	// writeLoop is woken by the packet that finds the queue empty, and takes the later ones with it
+	first := len(c.queue) == 0
+	c.queue = append(c.queue, pkts...)
+	c.mu.Unlock()
+	if first {
+		select {
+		case c.wake <- struct{}{}:
+		default:
+		}
+	}
+	return true
 }
 
-// writeLoop writes every queued packet in one go. Plain connections use writev without copying;
+// take returns the queued packets and empties the queue, giving it the buffer of spare.
+func (c *Conn) take(spare [][]byte) [][]byte {
+	c.mu.Lock()
+	out := c.queue
+	c.queue, c.queued = spare[:0], 0
+	c.mu.Unlock()
+	return out
+}
+
+// writeLoop writes everything queued in one go. Plain connections use writev without copying;
 // encrypted ones encrypt into a private buffer, because packets are shared between connections.
 func (c *Conn) writeLoop() {
-	const maxBatch = 64
-	bufs := make(net.Buffers, 0, maxBatch)
+	var bufs [][]byte
+	var out net.Buffers // outside the loop: WriteTo takes its address, which moves it to the heap
 	var encBuf []byte
 	for {
 		select {
 		case <-c.closed:
 			return
-		case b := <-c.sendCh:
+		case <-c.wake:
+		}
+		bufs = c.take(bufs)
+		if len(bufs) == 0 {
+			continue
+		}
+		for _, b := range bufs {
 			c.trail.record(b)
-			bufs = append(bufs[:0], b)
-		drain:
-			for len(bufs) < maxBatch {
-				select {
-				case b = <-c.sendCh:
-					c.trail.record(b)
-					bufs = append(bufs, b)
-				default:
-					break drain
-				}
+		}
+		c.nc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		var err error
+		if enc := c.enc.Load(); enc != nil {
+			if encBuf == nil {
+				encBuf = make([]byte, 16<<10)
 			}
-			c.nc.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			var err error
-			if enc := c.enc.Load(); enc != nil {
-				if encBuf == nil {
-					encBuf = make([]byte, 16<<10)
-				}
-				n := 0
-				for _, b := range bufs {
-					for len(b) > 0 && err == nil {
-						m := copy(encBuf[n:], b)
-						enc.XORKeyStream(encBuf[n:n+m], encBuf[n:n+m])
-						n += m
-						b = b[m:]
-						if n == len(encBuf) {
-							_, err = c.nc.Write(encBuf)
-							n = 0
-						}
+			n := 0
+			for _, b := range bufs {
+				for len(b) > 0 && err == nil {
+					m := copy(encBuf[n:], b)
+					enc.XORKeyStream(encBuf[n:n+m], encBuf[n:n+m])
+					n += m
+					b = b[m:]
+					if n == len(encBuf) {
+						_, err = c.nc.Write(encBuf)
+						n = 0
 					}
 				}
-				if n > 0 && err == nil {
-					_, err = c.nc.Write(encBuf[:n])
-				}
-			} else {
-				out := bufs
-				_, err = out.WriteTo(c.nc)
 			}
-			clear(bufs)
-			if err != nil {
-				c.close()
-				return
+			if n > 0 && err == nil {
+				_, err = c.nc.Write(encBuf[:n])
 			}
+		} else {
+			out = bufs
+			_, err = out.WriteTo(c.nc)
+		}
+		clear(bufs)
+		if cap(bufs) > 4096 { // after a large join: do not keep its room
+			bufs = nil
+		}
+		if err != nil {
+			c.close()
+			return
 		}
 	}
 }

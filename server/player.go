@@ -61,9 +61,7 @@ type Player struct {
 
 	// the position last sent to other players (movement is sent as a difference)
 	lastX, lastY, lastZ float64
-	// the rotation last sent to other players as angle bytes; not known while rotSent is false
-	// (after a teleport or a spawn, which send the rotation in other ways)
-	rotSent            bool
+	// the rotation the other players have, as angle bytes
 	sentYaw, sentPitch int8
 	pendingTeleport    bool
 	tid                int32
@@ -186,12 +184,29 @@ func (p *Player) Teleport(loc Location) {
 	p.tid++
 	p.pendingTeleport = true
 	p.conn.send(p.ver.positionPacket(p.tid, loc))
-	p.lastX, p.lastY, p.lastZ = p.x, p.y, p.z
-	p.rotSent = false
+	p.syncPosition()
 	if p.online {
-		p.s.broadcastPacket(func(v *version) []byte { return v.playerPositionSyncPacket(p) }, p, nil)
 		p.s.world.updateView(p)
 	}
+}
+
+// syncPosition sends the others the player's position and rotation in full. 26.4 syncs the
+// head with them; older versions get the head turned with its own packet.
+func (p *Player) syncPosition() {
+	yaw, pitch := angle8(p.yaw), angle8(p.pitch)
+	turned := yaw != p.sentYaw
+	p.lastX, p.lastY, p.lastZ = p.x, p.y, p.z
+	p.sentYaw, p.sentPitch = yaw, pitch
+	if !p.online {
+		return
+	}
+	p.s.broadcastPacket(func(v *version) []byte {
+		pkt := v.playerPositionSyncPacket(p)
+		if turned && v.protocol < 778 {
+			pkt = append(pkt, v.headRotationPacket(p)...)
+		}
+		return pkt
+	}, p, nil)
 }
 
 func (p *Player) sender() CommandSender { return playerSender{p} }

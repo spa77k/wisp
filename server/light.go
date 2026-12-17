@@ -65,8 +65,10 @@ func (w *World) LightAt(x, y, z int) (sky, block int) {
 	if y < worldMinY {
 		return 0, 0
 	}
-	cx, cz := chunkCoord(float64(x)), chunkCoord(float64(z))
-	l := w.chunkLightOf(cx, cz)
+	l := w.chunkLightOf(floorDiv16(x), floorDiv16(z))
+	if l == nil {
+		return 15, 0 // nothing around to shade or light it
+	}
 	si := (y - worldMinY) >> 4
 	pi := si + 1
 	i := (y&15)<<8 | (z&15)<<4 | (x & 15)
@@ -117,8 +119,8 @@ func (c *chunk) occupiedSections() (lo, hi int, ok bool) {
 // which the client takes as full sky light; one with blocks gets sky light from the section
 // below its neighbourhood's lowest block up to the one above its own highest. Block light is
 // sent for every section it reaches.
-func (w *World) light(cx, cz int32) chunkLight {
-	var out chunkLight
+func (w *World) light(cx, cz int32) *chunkLight {
+	out := &chunkLight{}
 	ownLo, ownHi, own := w.chunks[chunkPos{cx, cz}].occupiedSections()
 	lo, hi, any := ownLo, ownHi, own
 	for dz := int32(-1); dz <= 1; dz++ {
@@ -209,36 +211,31 @@ func (w *World) light(cx, cz int32) chunkLight {
 	}
 	w.lightQueue = queue[:0]
 
+	// pack returns the levels of window section s of the centre chunk, nil when all are 0.
 	pack := func(levels []uint8, s int) []byte {
-		arr := make([]byte, 2048)
-		nonzero := false
+		var arr []byte
 		for y := 0; y < 16; y++ {
 			for z := 0; z < 16; z++ {
-				for x := 0; x < 16; x++ {
-					v := levels[idx(x+16, s*16+y, z+16)]
+				row := levels[idx(16, s*16+y, z+16):][:16]
+				for x, v := range row {
 					if v == 0 {
 						continue
 					}
-					nonzero = true
+					if arr == nil {
+						arr = make([]byte, 2048)
+					}
 					i := y<<8 | z<<4 | x
 					arr[i>>1] |= v << (4 * (i & 1))
 				}
 			}
 		}
-		if !nonzero {
-			return nil
-		}
 		return arr
 	}
 	for s := 0; s < hi-lo+3; s++ {
 		pi := lo + s // packet index of window section s
-		if b := pack(blk, s); b != nil {
-			out.block[pi] = b
-		}
+		out.block[pi] = pack(blk, s)
 		if own && pi <= ownHi+2 {
-			if b := pack(sky, s); b != nil {
-				out.sky[pi] = b
-			} else {
+			if out.sky[pi] = pack(sky, s); out.sky[pi] == nil {
 				out.darkSky |= 1 << pi
 			}
 		}
@@ -302,8 +299,11 @@ func spread(levels, damp []uint8, queue []int32, size, height int) []int32 {
 }
 
 // writeLight writes the light part of a chunk packet: the sky and block light masks, the empty
-// masks, and the arrays.
-func writeLight(w *writer, v *version, l chunkLight) {
+// masks, and the arrays. A nil l is no light at all.
+func writeLight(w *writer, v *version, l *chunkLight) {
+	if l == nil {
+		l = &chunkLight{}
+	}
 	mask := func(secs *[sectionCount + 2][]byte) uint64 {
 		var m uint64
 		for i, s := range secs {

@@ -42,12 +42,8 @@ func (w *World) PlaySound(name, category string, x, y, z float64, volume, pitch 
 	var pv perVersion
 	for _, p := range w.s.players {
 		if distSq(p.x, p.y, p.z, x, y, z) <= r*r {
-			if p.messages != nil {
-				p.sounds = append(p.sounds, short)
-			}
-			p.conn.send(pv.get(p.ver, func(v *version) []byte {
-				return v.soundPacket(short, category, x, y, z, volume, pitch)
-			}))
+			p.recordSound(short)
+			pv.send(p, func(v *version) []byte { return v.soundPacket(short, category, x, y, z, volume, pitch) })
 		}
 	}
 }
@@ -57,9 +53,7 @@ func (w *World) SpawnParticle(pt Particle) {
 	var pv perVersion
 	for _, p := range w.s.players {
 		if pt.Force || distSq(p.x, p.y, p.z, pt.X, pt.Y, pt.Z) <= 64*64 {
-			if pkt := pv.get(p.ver, func(v *version) []byte { return v.particlePacket(pt) }); pkt != nil {
-				p.conn.send(pkt)
-			}
+			pv.send(p, func(v *version) []byte { return v.particlePacket(pt) })
 		}
 	}
 }
@@ -188,7 +182,7 @@ func distSq(ax, ay, az, bx, by, bz float64) float64 {
 
 func (w *World) addEntity(e *Entity) {
 	w.entities[e.eid] = e
-	w.showEntity(e)
+	e.refreshViewers()
 }
 
 func (w *World) removeEntity(e *Entity) {

@@ -112,63 +112,51 @@ func putVarint(b []byte, v int32) int {
 	return i + 1
 }
 
-// framePacket prefixes a packet (id + body) with its length.
-func framePacket(body []byte) []byte {
-	out := make([]byte, varintLen(int32(len(body)))+len(body))
-	n := putVarint(out, int32(len(body)))
-	copy(out[n:], body)
-	return out
-}
-
-func packet(id int32, body ...[]byte) []byte {
-	n := varintLen(id)
-	for _, b := range body {
-		n += len(b)
-	}
-	out := make([]byte, varintLen(int32(n))+n)
-	off := putVarint(out, int32(n))
-	off += putVarint(out[off:], id)
-	for _, b := range body {
-		off += copy(out[off:], b)
-	}
-	return out
-}
-
 // frameRoom is the room left before a packet in a pooled writer for its length.
 const frameRoom = 5
 
-// packetWriters are the writers buildPacket builds packets in. A packet is copied out once
-// it is built, since the packets go to other goroutines and are shared between connections.
+// packetWriters are the writers packets are built in. A packet is copied out once it is
+// built, since the packets go to other goroutines and are shared between connections.
 var packetWriters = sync.Pool{New: func() any { return &writer{b: make([]byte, 0, 512)} }}
 
 // maxPooledWriter is the largest buffer put back in the pool, so one large packet (a chunk)
 // does not keep its memory.
 const maxPooledWriter = 64 << 10
 
-// buildPacket builds a packet with f writing its body, in a pooled buffer, and returns it
-// framed in a new slice of its own.
+// buildPacket builds a packet with f writing its body and returns it framed in a new slice
+// of its own.
 func buildPacket(id int32, f func(w *writer)) []byte {
+	w := startPacket(id)
+	f(w)
+	return w.endPacket()
+}
+
+// startPacket returns a pooled writer with room for the length and the packet id written.
+// The packet is finished with endPacket, or given up with putWriter.
+func startPacket(id int32) *writer {
 	w := packetWriters.Get().(*writer)
 	w.b = w.b[:frameRoom]
 	w.varint(id)
-	f(w)
+	return w
+}
+
+// endPacket frames the packet started with startPacket, copies it out and puts the writer back.
+func (w *writer) endPacket() []byte {
 	n := len(w.b) - frameRoom
 	start := frameRoom - varintLen(int32(n))
 	putVarint(w.b[start:], int32(n))
 	out := make([]byte, len(w.b)-start)
 	copy(out, w.b[start:])
+	putWriter(w)
+	return out
+}
+
+// putWriter puts a writer back in the pool unless its buffer grew large.
+func putWriter(w *writer) {
 	if cap(w.b) <= maxPooledWriter {
 		w.b = w.b[:0]
 		packetWriters.Put(w)
 	}
-	return out
-}
-
-// body builds a packet body with f.
-func body(f func(w *writer)) []byte {
-	w := newWriter()
-	f(w)
-	return w.b
 }
 
 type reader struct {

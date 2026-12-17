@@ -33,8 +33,11 @@ func (t *TestServer) Join(name string) *Player {
 	return p
 }
 
-// Quit removes a player as if they disconnected.
-func (t *TestServer) Quit(p *Player) { t.handle(event{kind: evQuit, p: p}) }
+// Quit removes a player as if they disconnected, and closes its connection.
+func (t *TestServer) Quit(p *Player) {
+	t.handle(event{kind: evQuit, p: p})
+	p.conn.close()
+}
 
 // Move moves a player as the client would, confirming any pending teleport first.
 func (t *TestServer) Move(p *Player, x, y, z float64) {
@@ -86,11 +89,14 @@ func (t *TestServer) Messages(p *Player) []string {
 
 // newDiscardConn is a connection whose packets are thrown away.
 func newDiscardConn() *Conn {
-	c := &Conn{nc: discardNet{}, sendCh: make(chan []byte, 1<<16), closed: make(chan struct{})}
+	c := newQueue(discardNet{})
 	go func() {
+		var bufs [][]byte
 		for {
 			select {
-			case <-c.sendCh:
+			case <-c.wake:
+				bufs = c.take(bufs)
+				clear(bufs)
 			case <-c.closed:
 				return
 			}

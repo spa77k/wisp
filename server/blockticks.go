@@ -112,6 +112,16 @@ func (s *Server) fireBlockChange(x, y, z int, old, new BlockState) {
 	}
 }
 
+// hasBlockChangeHandler reports whether a module wants to hear about block changes.
+func (s *Server) hasBlockChangeHandler() bool {
+	for _, m := range s.modules {
+		if _, ok := m.(BlockChangeHandler); ok {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) fireWorldRestore() {
 	for _, m := range s.modules {
 		if h, ok := m.(WorldRestoreHandler); ok {

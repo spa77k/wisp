@@ -127,7 +127,7 @@ func (v *version) itemComponents(s ItemStack) []itemComponent {
 				if line == nil {
 					line = Text("")
 				}
-				w.b = append(w.b, line.nbt()...)
+				w.component(line)
 			}
 		})
 	}

@@ -21,22 +21,9 @@ func randomUUID() UUID {
 
 // ---- showing and hiding entities ----
 
-// showEntity sends the entity to the players who can see it.
-func (w *World) showEntity(e *Entity) {
-	for _, p := range w.s.players {
-		if w.canSee(e, p) {
-			e.showTo(p)
-		}
-	}
-}
-
 // hideEntity takes the entity away from every player that has it.
 func (w *World) hideEntity(e *Entity) {
-	for id := range e.seen {
-		if p := w.s.players[id]; p != nil {
-			p.conn.send(p.ver.entityDestroyPacket(e.eid))
-		}
-	}
+	e.sendToSeen(func(v *version) []byte { return v.entityDestroyPacket(e.eid) })
 	e.seen = nil
 }
 
@@ -55,10 +42,7 @@ func entityChunk(e *Entity) (int32, int32) {
 
 // showTo sends the spawn packet and the entity's data to one player, once.
 func (e *Entity) showTo(p *Player) {
-	if e.removed || !p.online {
-		return
-	}
-	if e.seen[p.eid] {
+	if e.removed || !p.online || e.seen[p] {
 		return
 	}
 	pkt := p.ver.spawnEntityKindPacket(e)
@@ -66,9 +50,9 @@ func (e *Entity) showTo(p *Player) {
 		return // this version has no such entity type
 	}
 	if e.seen == nil {
-		e.seen = map[int32]bool{}
+		e.seen = map[*Player]bool{}
 	}
-	e.seen[p.eid] = true
+	e.seen[p] = true
 	p.conn.send(pkt)
 	e.sendMetaTo(p)
 	for slot, s := range e.equipment {
@@ -80,24 +64,25 @@ func (e *Entity) showTo(p *Player) {
 
 // hideFromPlayer takes the entity away from one player, once.
 func (e *Entity) hideFromPlayer(p *Player) {
-	if !e.seen[p.eid] {
+	if !e.seen[p] {
 		return
 	}
-	delete(e.seen, p.eid)
+	delete(e.seen, p)
 	if len(e.seen) == 0 {
 		e.seen = nil
 	}
-	if p.online {
-		p.conn.send(p.ver.entityDestroyPacket(e.eid))
-	}
+	p.conn.send(p.ver.entityDestroyPacket(e.eid))
 }
 
-// refreshViewers shows or hides the entity again after ShowOnlyTo, HideFrom or a teleport.
+// refreshViewers shows or hides the entity for every player as they may see it now. It is
+// called when that may have changed: the entity spawned, was teleported, moved into another
+// chunk or changed who may see it, or a player changed chunks or joined.
 func (e *Entity) refreshViewers() {
 	if e.removed {
 		return
 	}
 	w := e.s.world
+	e.chunkX, e.chunkZ = entityChunk(e)
 	for _, p := range e.s.players {
 		if w.canSee(e, p) {
 			e.showTo(p)
@@ -107,32 +92,16 @@ func (e *Entity) refreshViewers() {
 	}
 }
 
-// syncEntityViewers brings every entity's viewers up to date after players moved, joined or
-// left. It does nothing while nobody plays or there are no entities.
+// syncEntityViewers brings the viewers up to date after the players changed chunks, joined
+// or left, and of the entities that moved into another chunk.
 func (w *World) syncEntityViewers() {
-	if len(w.entities) == 0 || len(w.s.players) == 0 {
-		return
-	}
-	vd := int32(w.s.cfg.ViewDistance)
+	all := w.viewersStale
+	w.viewersStale = false
 	for _, e := range w.entities {
-		if e.removed {
-			continue
-		}
-		for id := range e.seen {
-			if w.s.players[id] == nil {
-				delete(e.seen, id) // the player left
-			}
-		}
-		cx, cz := entityChunk(e)
-		for _, p := range w.s.players {
-			visible := !e.hiddenFrom[p.eid] && (e.viewers == nil || e.viewers[p.eid]) &&
-				abs32(cx-p.chunkX) <= vd && abs32(cz-p.chunkZ) <= vd
-			switch {
-			case visible && !e.seen[p.eid]:
-				e.showTo(p)
-			case !visible && e.seen[p.eid]:
-				e.hideFromPlayer(p)
-			}
+		if all {
+			e.refreshViewers()
+		} else {
+			e.moved()
 		}
 	}
 }
@@ -237,7 +206,7 @@ func (v *version) entityMetaField(entity, field string) (byte, int32) {
 // metaPacket builds Set Entity Data with the entity's values. It is nil when there is nothing
 // to send (every value at its default).
 func (e *Entity) metaPacket(v *version) []byte {
-	w := newWriter()
+	w := startPacket(v.playID("minecraft:set_entity_data"))
 	w.varint(e.eid)
 	n := 0
 
@@ -260,7 +229,7 @@ func (e *Entity) metaPacket(v *version) []byte {
 	if e.name != nil {
 		entityMeta(w, v, id, "DATA_CUSTOM_NAME")
 		w.bool(true)
-		w.b = append(w.b, e.name.nbt()...)
+		w.component(e.name)
 		n++
 	}
 	if e.nameVisible {
@@ -336,17 +305,18 @@ func (e *Entity) metaPacket(v *version) []byte {
 	case KindTextDisplay:
 		if e.text != nil {
 			entityMeta(w, v, id, "DATA_TEXT_ID")
-			w.b = append(w.b, e.text.nbt()...)
+			w.component(e.text)
 			n++
 		}
 		e.writeDisplayScale(v, w, &n)
 	}
 
 	if n == 0 {
+		putWriter(w)
 		return nil
 	}
 	w.u8(0xff)
-	return packet(v.playID("minecraft:set_entity_data"), w.b)
+	return w.endPacket()
 }
 
 // writeDisplayScale adds the Display scale (DATA_SCALE_ID) when it is not 1.
@@ -365,47 +335,16 @@ func (e *Entity) writeDisplayScale(v *version, w *writer, n *int) {
 	*n++
 }
 
-// perVersion builds a packet at most once per version, for sending one packet to many
-// players. A nil packet is not sent.
-type perVersion struct {
-	built [3][]byte
-	done  [3]bool
-}
-
-func (pv *perVersion) get(v *version, build func(v *version) []byte) []byte {
-	i := v.packetIndex
-	if !pv.done[i] {
-		pv.built[i], pv.done[i] = build(v), true
-	}
-	return pv.built[i]
-}
-
 // sendToSeen sends a packet, built once per version, to every player that has the entity.
 func (e *Entity) sendToSeen(build func(v *version) []byte) {
 	var pv perVersion
-	for id := range e.seen {
-		if p := e.s.players[id]; p != nil {
-			if pkt := pv.get(p.ver, build); pkt != nil {
-				p.conn.send(pkt)
-			}
-		}
+	for p := range e.seen {
+		pv.send(p, build)
 	}
 }
 
 // sendMeta sends the entity's current metadata to every player that has it.
-func (e *Entity) sendMeta() {
-	var pv perVersion
-	for id := range e.seen {
-		p := e.s.players[id]
-		if p == nil {
-			delete(e.seen, id)
-			continue
-		}
-		if pkt := pv.get(p.ver, e.metaPacket); pkt != nil {
-			p.conn.send(pkt)
-		}
-	}
-}
+func (e *Entity) sendMeta() { e.sendToSeen(e.metaPacket) }
 
 func (e *Entity) sendMetaTo(p *Player) {
 	if pkt := e.metaPacket(p.ver); pkt != nil {
@@ -413,20 +352,19 @@ func (e *Entity) sendMetaTo(p *Player) {
 	}
 }
 
-// sendTeleport moves the entity for everyone that has it. Teleport Entity carries the
-// velocity; Position Sync then moves the base later relative movements are added to, which
-// Teleport Entity leaves at the old position.
+// sendTeleport moves the entity for everyone that has it with Position Sync, which also moves
+// the base later relative movements are added to. A moving entity gets Teleport Entity first
+// for its velocity; that packet alone would leave the base at the old position.
 func (e *Entity) sendTeleport() {
 	e.lastX, e.lastY, e.lastZ = e.x, e.y, e.z
-	var tp, sync perVersion
-	for id := range e.seen {
-		if p := e.s.players[id]; p != nil {
-			p.conn.send(tp.get(p.ver, func(v *version) []byte { return v.entityTeleportKindPacket(e) }))
-			p.conn.send(sync.get(p.ver, func(v *version) []byte {
-				return v.positionSyncPacket(e.eid, e.x, e.y, e.z, e.yaw, e.pitch)
-			}))
+	moving := e.vx != 0 || e.vy != 0 || e.vz != 0
+	e.sendToSeen(func(v *version) []byte {
+		sync := v.positionSyncPacket(e.eid, e.x, e.y, e.z, e.yaw, e.pitch)
+		if !moving {
+			return sync
 		}
-	}
+		return append(v.entityTeleportKindPacket(e), sync...)
+	})
 }
 
 func (v *version) entityTeleportKindPacket(e *Entity) []byte {
@@ -621,7 +559,10 @@ func (p *Player) metaChanged() {
 }
 
 func (v *version) playerMetaPacket(p *Player) []byte {
-	w := newWriter()
+	return buildPacket(v.playID("minecraft:set_entity_data"), func(w *writer) { v.writePlayerMeta(w, p) })
+}
+
+func (v *version) writePlayerMeta(w *writer, p *Player) {
 	w.varint(p.eid)
 	var flags byte
 	if p.fireTicks > 0 {
@@ -652,7 +593,6 @@ func (v *version) playerMetaPacket(p *Player) []byte {
 	entityMeta(w, v, "player", "DATA_PLAYER_MODE_CUSTOMISATION")
 	w.u8(0x7f) // all skin layers
 	w.u8(0xff)
-	return packet(v.playID("minecraft:set_entity_data"), w.b)
 }
 
 // sendHidePlayer removes another player's body for this player. The player list keeps them.
@@ -665,7 +605,6 @@ func (p *Player) sendHidePlayer(other *Player) {
 // sendShowPlayer puts another player's body back, with their metadata.
 func (p *Player) sendShowPlayer(other *Player) {
 	if p.online {
-		other.rotSent = false
 		p.conn.send(p.ver.spawnEntityPacket(other))
 		p.conn.send(p.ver.playerMetaPacket(other))
 		p.conn.send(p.ver.equipmentPacketAll(other.eid, other.equipment()))
@@ -763,10 +702,10 @@ func livingFlags(p *Player) byte {
 // livingFlagsPacket sends only the LivingEntity flags of a player. Sent to the player itself,
 // it starts or stops the use of an item on its client.
 func (v *version) livingFlagsPacket(p *Player) []byte {
-	w := newWriter()
-	w.varint(p.eid)
-	entityMeta(w, v, "player", "DATA_LIVING_ENTITY_FLAGS")
-	w.u8(livingFlags(p))
-	w.u8(0xff)
-	return packet(v.playID("minecraft:set_entity_data"), w.b)
+	return buildPacket(v.playID("minecraft:set_entity_data"), func(w *writer) {
+		w.varint(p.eid)
+		entityMeta(w, v, "player", "DATA_LIVING_ENTITY_FLAGS")
+		w.u8(livingFlags(p))
+		w.u8(0xff)
+	})
 }

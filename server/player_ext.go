@@ -341,10 +341,16 @@ func (p *Player) SetTabList(header, footer Component) { p.sendTabList(header, fo
 // "entity.experience_orb.pickup"; category is "master", "music", "record", "weather", "block",
 // "hostile", "neutral", "player", "ambient" or "voice".
 func (p *Player) PlaySound(name, category string, x, y, z float64, volume, pitch float32) {
+	short := trimNamespace(name)
+	p.recordSound(short)
+	p.conn.send(p.ver.soundPacket(short, category, x, y, z, volume, pitch))
+}
+
+// recordSound notes a sound played to a test player (see TestServer).
+func (p *Player) recordSound(name string) {
 	if p.messages != nil {
-		p.sounds = append(p.sounds, trimNamespace(name))
+		p.sounds = append(p.sounds, name)
 	}
-	p.sendSound(trimNamespace(name), category, x, y, z, volume, pitch)
 }
 
 // PlaySoundHere plays a sound at the player's position in the "master" category.
@@ -405,7 +411,7 @@ func (p *Player) seesBody(other *Player) bool {
 }
 
 // forgetPlayer drops what the others keep about a player who left: whether they hide it,
-// the score below its name, and the entities shown only to it or hidden from it.
+// the score below its name, and the entities shown to it, shown only to it or hidden from it.
 func (s *Server) forgetPlayer(p *Player) {
 	for _, o := range s.players {
 		delete(o.hidden, p.eid)
@@ -416,6 +422,12 @@ func (s *Server) forgetPlayer(p *Player) {
 	for _, e := range s.world.entities {
 		delete(e.viewers, p.eid)
 		delete(e.hiddenFrom, p.eid)
+		if e.seen[p] {
+			delete(e.seen, p)
+			if len(e.seen) == 0 {
+				e.seen = nil
+			}
+		}
 	}
 }
 
@@ -520,13 +532,13 @@ type BossBar struct {
 	color    string // pink, blue, red, green, yellow, purple, white
 	style    string // progress, notched_6, notched_10, notched_12, notched_20
 	players  map[*Player]bool
-	titleKey string // componentKey of the title as last sent
+	sent     Component // a copy of the title as last sent
 }
 
 // NewBossBar creates a boss bar. It is shown to nobody until AddPlayer.
 func NewBossBar(title Component, progress float32, color, style string) *BossBar {
 	return &BossBar{id: randomUUID(), title: title, progress: progress, color: color, style: style,
-		players: map[*Player]bool{}, titleKey: componentKey(title)}
+		players: map[*Player]bool{}, sent: cloneComponent(title)}
 }
 
 // AddPlayer shows the bar to a player.
@@ -571,11 +583,10 @@ func (b *BossBar) Players() []*Player {
 // SetTitle changes the text.
 func (b *BossBar) SetTitle(c Component) {
 	b.title = c
-	key := componentKey(c)
-	if key == b.titleKey && key != "!" {
+	if sameComponent(c, b.sent) {
 		return
 	}
-	b.titleKey = key
+	b.sent = cloneComponent(c)
 	b.send(3)
 }
 
@@ -602,7 +613,7 @@ func (b *BossBar) SetStyle(color, style string) {
 func (b *BossBar) send(action int) {
 	var pv perVersion
 	for p := range b.players {
-		p.conn.send(pv.get(p.ver, func(v *version) []byte { return v.bossBarPacket(action, b) }))
+		pv.send(p, func(v *version) []byte { return v.bossBarPacket(action, b) })
 	}
 }
 

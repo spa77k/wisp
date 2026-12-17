@@ -32,20 +32,29 @@ func splitFrames(t *testing.T, b []byte) []frame {
 
 // newTestConn keeps what is sent so tests can look at it with take.
 func newTestConn() *Conn {
-	return &Conn{nc: discardNet{}, sendCh: make(chan []byte, 1<<16), closed: make(chan struct{})}
+	return newQueue(discardNet{})
+}
+
+// pop takes the first packet queued on a test connection (nil when none is).
+func pop(c *Conn) []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.queue) == 0 {
+		return nil
+	}
+	b := c.queue[0]
+	c.queue = c.queue[1:]
+	c.queued -= len(b)
+	return b
 }
 
 func take(t *testing.T, c *Conn) []frame {
 	t.Helper()
 	var out []frame
-	for {
-		select {
-		case b := <-c.sendCh:
-			out = append(out, splitFrames(t, b)...)
-		default:
-			return out
-		}
+	for _, b := range c.take(nil) {
+		out = append(out, splitFrames(t, b)...)
 	}
+	return out
 }
 
 func ids(fs []frame) []int32 {
@@ -306,4 +315,28 @@ func TestRespawnStartsChunkLoading(t *testing.T) {
 	if len(fs) < 2 || fs[0].id != v.playID("minecraft:respawn") || fs[1].id != v.playID("minecraft:game_event") || fs[1].body[0] != 13 {
 		t.Fatalf("respawn did not start chunk loading: %x", ids(fs))
 	}
+}
+
+// framePacket prefixes a packet (id + body) with its length.
+func framePacket(body []byte) []byte {
+	out := make([]byte, varintLen(int32(len(body)))+len(body))
+	n := putVarint(out, int32(len(body)))
+	copy(out[n:], body)
+	return out
+}
+
+// packet frames a packet id and body parts.
+func packet(id int32, body ...[]byte) []byte {
+	return buildPacket(id, func(w *writer) {
+		for _, b := range body {
+			w.b = append(w.b, b...)
+		}
+	})
+}
+
+// body builds a packet body with f.
+func body(f func(w *writer)) []byte {
+	w := newWriter()
+	f(w)
+	return w.b
 }

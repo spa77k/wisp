@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"io"
 	"net"
+	"slices"
 	"testing"
 	"time"
 )
@@ -329,6 +330,12 @@ func TestObserverPositionAfterFall(t *testing.T) {
 			s.handle(event{kind: evTeleportConfirm, p: p, teleportID: p.tid})
 			s.move(p, event{hasPos: true, x: 0.5, y: 64, z: -6.25})
 			fs := take(t, observer.conn)
+			if v.protocol < 778 { // the head turns with its own packet
+				if len(fs) != 3 || fs[1].id != v.playID("minecraft:rotate_head") {
+					t.Fatalf("want the head turned after the sync, got %v", fs)
+				}
+				fs = slices.Delete(fs, 1, 2)
+			}
 			if len(fs) != 2 || fs[0].id != v.playID("minecraft:entity_position_sync") || fs[1].id != v.playID("minecraft:move_entity_pos") {
 				t.Fatalf("want absolute position sync followed by relative move, got %v", fs)
 			}

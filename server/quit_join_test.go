@@ -47,7 +47,9 @@ func TestQuitDropsCursorAndClosesMenu(t *testing.T) {
 }
 
 // TestEntityTeleportSyncsBase checks an entity teleport also moves the observer's base for
-// the next relative movements (Teleport Entity alone leaves it at the old position).
+// the next relative movements (Teleport Entity alone leaves it at the old position): a short
+// move of an entity at rest goes as one relative move, a long one as a position sync, and a
+// moving entity gets Teleport Entity for its velocity before the sync.
 func TestEntityTeleportSyncsBase(t *testing.T) {
 	for _, v := range versions {
 		t.Run(v.name, func(t *testing.T) {
@@ -55,15 +57,26 @@ func TestEntityTeleportSyncsBase(t *testing.T) {
 			a := addPlayerVer(s, "A", v)
 			e := s.world.SpawnEntity(KindArmorStand, Location{X: 1.5, Y: 65, Z: -2.25})
 			take(t, a.conn)
-			e.Teleport(Location{X: 5, Y: 66, Z: 3})
-			got := ids(take(t, a.conn))
-			sync := v.playID("minecraft:entity_position_sync")
-			for _, id := range got {
-				if int32(id) == int32(sync) {
-					return
-				}
+			sync, tp, rel := v.playID("minecraft:entity_position_sync"), v.playID("minecraft:teleport_entity"), v.playID("minecraft:move_entity_pos_rot")
+			e.Teleport(Location{X: 5, Y: 66, Z: 3, Yaw: 90})
+			fs := take(t, a.conn)
+			if len(fs) != 1 || fs[0].id != rel {
+				t.Fatalf("short teleport sent %x", ids(fs))
 			}
-			t.Fatalf("no entity_position_sync after teleport: %x", got)
+			r := newReader(fs[0].body)
+			if r.varint() != e.eid || (v.protocol >= 777 && r.varint() != 0) || r.i16() != 3.5*4096 || r.i16() != 4096 || r.i16() != 5.25*4096 || r.i8() != angle8(90) {
+				t.Fatal("relative move does not reach the new position")
+			}
+			e.Teleport(Location{X: 50, Y: 66, Z: 3})
+			if got := ids(take(t, a.conn)); len(got) != 1 || got[0] != sync {
+				t.Fatalf("long teleport sent %x", got)
+			}
+			e.SetVelocity(0, 1, 0)
+			take(t, a.conn)
+			e.Teleport(Location{X: 51, Y: 66, Z: 3})
+			if got := ids(take(t, a.conn)); len(got) != 2 || got[0] != tp || got[1] != sync {
+				t.Fatalf("teleport of a moving entity sent %x", got)
+			}
 		})
 	}
 }

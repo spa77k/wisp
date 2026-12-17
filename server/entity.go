@@ -69,8 +69,10 @@ type Entity struct {
 	fireTicks   int               // burning ticks
 	viewers     map[int32]bool    // when non-nil, only these players see the entity
 	hiddenFrom  map[int32]bool    // players who do not see the entity
-	seen        map[int32]bool    // players the entity is shown to; nil when nobody sees it
+	seen        map[*Player]bool  // players the entity is shown to; nil when nobody sees it
 	equipment   map[int]ItemStack // equipment by protocol slot, sent again when someone starts seeing it
+
+	chunkX, chunkZ int32 // the chunk the viewers were last worked out for
 
 	shooter     *Player // projectiles
 	age         int
@@ -198,11 +200,20 @@ func (e *Entity) Remove() {
 	e.s.world.removeEntity(e)
 }
 
-// Teleport moves the entity.
+// Teleport moves the entity. A short move of an entity at rest is sent as a relative move.
 func (e *Entity) Teleport(loc Location) {
 	e.x, e.y, e.z, e.yaw, e.pitch = loc.X, loc.Y, loc.Z, loc.Yaw, loc.Pitch
-	e.sendTeleport()
-	if !e.removed {
+	if e.vx == 0 && e.vy == 0 && e.vz == 0 {
+		e.sendMoved(true)
+	} else {
+		e.sendTeleport()
+	}
+	e.moved()
+}
+
+// moved brings the viewers up to date when the entity went into another chunk.
+func (e *Entity) moved() {
+	if cx, cz := entityChunk(e); cx != e.chunkX || cz != e.chunkZ {
 		e.refreshViewers()
 	}
 }
@@ -215,7 +226,10 @@ func (e *Entity) SetVelocity(vx, vy, vz float64) {
 
 // SetCustomName sets the name tag; visible shows it without looking at the entity.
 func (e *Entity) SetCustomName(name Component, visible bool) {
-	e.name, e.nameVisible = name, visible
+	if visible == e.nameVisible && sameComponent(name, e.name) {
+		return
+	}
+	e.name, e.nameVisible = cloneComponent(name), visible
 	e.sendMeta()
 }
 
@@ -233,14 +247,9 @@ func (e *Entity) PlayHurt(source *Player) {
 		sourceID = source.eid
 		sx, sy, sz = source.x, source.y, source.z
 	}
-	for id := range e.seen {
-		p := e.s.players[id]
-		if p == nil {
-			continue
-		}
-		pkt := p.ver.hurtAnimationPacket(e.eid, yaw)
-		p.conn.send(append(pkt, p.ver.damageEventPacket(e.eid, typ, sourceID, sx, sy, sz, source != nil)...))
-	}
+	e.sendToSeen(func(v *version) []byte {
+		return append(v.hurtAnimationPacket(e.eid, yaw), v.damageEventPacket(e.eid, typ, sourceID, sx, sy, sz, source != nil)...)
+	})
 }
 
 // setFlag sets a metadata flag and sends the metadata when it changed.
@@ -280,25 +289,24 @@ func (e *Entity) SetArmorStand(small, marker bool) {
 
 // SetArmorStandParts shows an armor stand's arms and hides its base plate.
 func (e *Entity) SetArmorStandParts(arms, basePlate bool) {
+	if e.arms == arms && e.noBasePlate == !basePlate {
+		return
+	}
 	e.arms, e.noBasePlate = arms, !basePlate
 	e.sendMeta()
 }
 
 // SetBlock sets the block of a falling block or block display.
 func (e *Entity) SetBlock(b BlockState) {
+	if e.block == b {
+		return
+	}
 	e.block = b
 	if e.kind == KindFallingBlock {
 		// a falling block only carries its block in the spawn packet
-		for id := range e.seen {
-			p := e.s.players[id]
-			if p == nil {
-				continue
-			}
-			p.conn.send(p.ver.entityDestroyPacket(e.eid))
-			if pkt := p.ver.spawnEntityKindPacket(e); pkt != nil {
-				p.conn.send(pkt)
-			}
-		}
+		e.sendToSeen(func(v *version) []byte {
+			return append(v.entityDestroyPacket(e.eid), v.spawnEntityKindPacket(e)...)
+		})
 		return
 	}
 	e.sendMeta()
@@ -308,15 +316,28 @@ func (e *Entity) SetBlock(b BlockState) {
 func (e *Entity) SetItem(s ItemStack) { e.item = s; e.sendMeta() }
 
 // SetText sets the text of a text display.
-func (e *Entity) SetText(c Component) { e.text = c; e.sendMeta() }
+func (e *Entity) SetText(c Component) {
+	if sameComponent(c, e.text) {
+		return
+	}
+	e.text = cloneComponent(c)
+	e.sendMeta()
+}
 
 // SetScale sets the scale of a display entity.
-func (e *Entity) SetScale(s float32) { e.scale = s; e.sendMeta() }
+func (e *Entity) SetScale(s float32) {
+	if s != e.scale {
+		e.scale = s
+		e.sendMeta()
+	}
+}
 
 // SetInteractionSize sets the width and height of an interaction entity's hitbox.
 func (e *Entity) SetInteractionSize(width, height float32) {
-	e.width, e.height = width, height
-	e.sendMeta()
+	if width != e.width || height != e.height {
+		e.width, e.height = width, height
+		e.sendMeta()
+	}
 }
 
 // SetFireTicks shows the entity burning for ticks (0 puts the fire out).
@@ -332,7 +353,12 @@ func (e *Entity) SetFireTicks(ticks int) {
 func (e *Entity) FireTicks() int { return e.fireTicks }
 
 // SetFuse sets a TNT entity's fuse in ticks; when it runs out the entity explodes.
-func (e *Entity) SetFuse(ticks int) { e.fuse = ticks; e.sendMeta() }
+func (e *Entity) SetFuse(ticks int) {
+	if ticks != e.fuse {
+		e.fuse = ticks
+		e.sendMeta()
+	}
+}
 
 // SetPickupDelay sets how many ticks a dropped item waits before it can be picked up.
 func (e *Entity) SetPickupDelay(ticks int) { e.pickupDelay = ticks }

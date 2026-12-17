@@ -15,6 +15,136 @@ import (
 // Players receive it as network NBT; the console, RCON and the log get PlainText.
 type Component map[string]any
 
+// sameComponent reports whether two components look the same to a client: they hold the same
+// values (numbers compare by value, as they encode). A value of a type components do not hold
+// counts as different from everything.
+func sameComponent(a, b Component) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return len(a) == 0 && len(b) == 0
+	}
+	return sameMap(a, b)
+}
+
+func sameMap(a, b map[string]any) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		vb, ok := b[k]
+		if !ok || !sameValue(va, vb) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameValue(a, b any) bool {
+	if ma, ok := asMap(a); ok {
+		mb, ok := asMap(b)
+		return ok && sameMap(ma, mb)
+	}
+	switch x := a.(type) {
+	case nil:
+		return b == nil
+	case string:
+		y, ok := b.(string)
+		return ok && x == y
+	case bool:
+		y, ok := b.(bool)
+		return ok && x == y
+	case []any:
+		y, ok := b.([]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for i := range x {
+			if !sameValue(x[i], y[i]) {
+				return false
+			}
+		}
+		return true
+	case []Component:
+		y, ok := b.([]Component)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for i := range x {
+			if !sameComponent(x[i], y[i]) {
+				return false
+			}
+		}
+		return true
+	}
+	x, okA := number(a)
+	y, okB := number(b)
+	return okA && okB && x == y
+}
+
+func asMap(v any) (map[string]any, bool) {
+	switch m := v.(type) {
+	case Component:
+		return m, true
+	case map[string]any:
+		return m, true
+	}
+	return nil, false
+}
+
+func number(v any) (float64, bool) {
+	switch n := v.(type) {
+	case int:
+		return float64(n), true
+	case int32:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case float32:
+		return float64(n), true
+	case float64:
+		return n, true
+	}
+	return 0, false
+}
+
+// cloneComponent copies a component deeply, so that later changes to the given one's maps
+// and lists do not change the copy.
+func cloneComponent(c Component) Component {
+	if c == nil {
+		return nil
+	}
+	return cloneValue(c).(Component)
+}
+
+func cloneValue(v any) any {
+	switch x := v.(type) {
+	case Component:
+		out := make(Component, len(x))
+		for k, e := range x {
+			out[k] = cloneValue(e)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			out[k] = cloneValue(e)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = cloneValue(e)
+		}
+		return out
+	case []Component:
+		out := make([]Component, len(x))
+		for i, e := range x {
+			out[i] = cloneComponent(e)
+		}
+		return out
+	}
+	return v
+}
+
 // Text is a literal text component.
 func Text(s string) Component { return Component{"text": s} }
 
@@ -250,9 +380,14 @@ const (
 // nbt encodes c as anonymous (unnamed root) network NBT.
 func (c Component) nbt() []byte {
 	w := newWriter()
+	w.component(c)
+	return w.b
+}
+
+// component writes a component as network NBT.
+func (w *writer) component(c Component) {
 	w.u8(tagCompound)
 	nbtCompoundBody(w, c)
-	return w.b
 }
 
 func nbtCompoundBody(w *writer, m map[string]any) {

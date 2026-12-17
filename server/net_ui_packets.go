@@ -13,11 +13,11 @@ import (
 // ---- titles ----
 
 func (v *version) titleTextPacket(c Component) []byte {
-	return packet(v.playID("minecraft:set_title_text"), c.nbt())
+	return buildPacket(v.playID("minecraft:set_title_text"), func(w *writer) { w.component(c) })
 }
 
 func (v *version) subtitleTextPacket(c Component) []byte {
-	return packet(v.playID("minecraft:set_subtitle_text"), c.nbt())
+	return buildPacket(v.playID("minecraft:set_subtitle_text"), func(w *writer) { w.component(c) })
 }
 
 func (v *version) titlesAnimationPacket(fadeIn, stay, fadeOut int) []byte {
@@ -39,7 +39,10 @@ func (v *version) tabListPacket(header, footer Component) []byte {
 	if footer == nil {
 		footer = Text("")
 	}
-	return packet(v.playID("minecraft:tab_list"), header.nbt(), footer.nbt())
+	return buildPacket(v.playID("minecraft:tab_list"), func(w *writer) {
+		w.component(header)
+		w.component(footer)
+	})
 }
 
 // ---- sounds ----
@@ -203,7 +206,7 @@ func (v *version) bossBarPacket(action int, b *BossBar) []byte {
 		w.varint(int32(action))
 		switch action {
 		case 0:
-			w.b = append(w.b, b.title.nbt()...)
+			w.component(b.title)
 			w.f32(b.progress)
 			w.varint(bossBarColors[strings.ToLower(b.color)])
 			w.varint(bossBarStyles[strings.ToLower(b.style)])
@@ -211,7 +214,7 @@ func (v *version) bossBarPacket(action int, b *BossBar) []byte {
 		case 2:
 			w.f32(b.progress)
 		case 3:
-			w.b = append(w.b, b.title.nbt()...)
+			w.component(b.title)
 		case 4:
 			w.varint(bossBarColors[strings.ToLower(b.color)])
 			w.varint(bossBarStyles[strings.ToLower(b.style)])
@@ -233,7 +236,7 @@ func (v *version) objectivePacket(name string, action byte, title Component) []b
 		w.str(name)
 		w.u8(action)
 		if action == 0 || action == 2 {
-			w.b = append(w.b, title.nbt()...)
+			w.component(title)
 			w.varint(0)   // type: integer
 			w.bool(false) // default number format
 		}
@@ -259,7 +262,7 @@ func (v *version) scorePacket(holder, objective string, value int, display Compo
 			w.bool(false)
 		} else {
 			w.bool(true)
-			w.b = append(w.b, display.nbt()...)
+			w.component(display)
 		}
 		w.bool(false) // default number format
 	})
@@ -312,9 +315,9 @@ func writeTeamSettings(w *writer, t *Team) {
 	if suffix == nil {
 		suffix = Text("")
 	}
-	w.b = append(w.b, Text(name).nbt()...)
-	w.b = append(w.b, prefix.nbt()...)
-	w.b = append(w.b, suffix.nbt()...)
+	w.component(Text(name))
+	w.component(prefix)
+	w.component(suffix)
 	w.varint(teamSetting(t.NameTags, nameTagVisibilities))
 	w.varint(teamSetting(t.Collision, collisionRules))
 	if id, ok := teamColor(t.Color); ok {
@@ -423,7 +426,7 @@ func (v *version) resourcePackPushPacket(id UUID, url, hash string, required boo
 			w.bool(false)
 		} else {
 			w.bool(true)
-			w.b = append(w.b, prompt.nbt()...)
+			w.component(prompt)
 		}
 	})
 }
@@ -580,7 +583,7 @@ func writeListName(w *writer, p *Player) {
 		return
 	}
 	w.bool(true)
-	w.b = append(w.b, p.listName.nbt()...)
+	w.component(p.listName)
 }
 
 // sidebarKey is the score holder used for the sidebar line at index i. The score makes the

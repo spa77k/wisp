@@ -3,6 +3,7 @@ package server
 import (
 	_ "embed"
 	"encoding/binary"
+	"strings"
 )
 
 // Shapes that vanilla works out from the neighbours (Block.updateShape): the connections of
@@ -43,6 +44,9 @@ const (
 	shapeCoversTallEast
 	shapeCoversTallSouth
 	shapeCoversTallWest
+
+	// blockSign is not from blockshape.bin: the block can hold a sign's text.
+	blockSign uint32 = 1 << 31
 )
 
 // shapeDerived marks the blocks whose state SetBlock derives from the neighbours.
@@ -67,6 +71,13 @@ var blockShape = func() []uint32 {
 	}
 	if len(out) != int(maxBlockState)+1 {
 		panic("blockshape.bin does not match blocks.tsv")
+	}
+	for _, bi := range blocksByID {
+		if strings.HasSuffix(bi.name, "_sign") {
+			for st := bi.min; st <= bi.max; st++ {
+				out[st] |= blockSign
+			}
+		}
 	}
 	return out
 }()
