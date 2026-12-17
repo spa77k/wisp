@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 )
 
 // Packet encoding and decoding for Minecraft 26.1 (protocol 775).
@@ -87,35 +88,80 @@ func (w *writer) position(x, y, z int) {
 	w.i64(int64(v))
 }
 
+// varintLen returns how many bytes v takes as a varint.
+func varintLen(v int32) int {
+	u := uint32(v)
+	n := 1
+	for u >= 0x80 {
+		u >>= 7
+		n++
+	}
+	return n
+}
+
+// putVarint writes v at the start of b, which must be long enough, and returns its length.
+func putVarint(b []byte, v int32) int {
+	u := uint32(v)
+	i := 0
+	for u >= 0x80 {
+		b[i] = byte(u) | 0x80
+		u >>= 7
+		i++
+	}
+	b[i] = byte(u)
+	return i + 1
+}
+
 // framePacket prefixes a packet (id + body) with its length.
 func framePacket(body []byte) []byte {
-	n := len(body)
-	hdr := make([]byte, 0, 5)
-	u := uint32(n)
-	for {
-		b := byte(u & 0x7f)
-		u >>= 7
-		if u != 0 {
-			b |= 0x80
-		}
-		hdr = append(hdr, b)
-		if u == 0 {
-			break
-		}
-	}
-	out := make([]byte, 0, len(hdr)+n)
-	out = append(out, hdr...)
-	out = append(out, body...)
+	out := make([]byte, varintLen(int32(len(body)))+len(body))
+	n := putVarint(out, int32(len(body)))
+	copy(out[n:], body)
 	return out
 }
 
 func packet(id int32, body ...[]byte) []byte {
-	w := newWriter()
-	w.varint(id)
+	n := varintLen(id)
 	for _, b := range body {
-		w.b = append(w.b, b...)
+		n += len(b)
 	}
-	return framePacket(w.b)
+	out := make([]byte, varintLen(int32(n))+n)
+	off := putVarint(out, int32(n))
+	off += putVarint(out[off:], id)
+	for _, b := range body {
+		off += copy(out[off:], b)
+	}
+	return out
+}
+
+// frameRoom is the room left before a packet in a pooled writer for its length.
+const frameRoom = 5
+
+// packetWriters are the writers buildPacket builds packets in. A packet is copied out once
+// it is built, since the packets go to other goroutines and are shared between connections.
+var packetWriters = sync.Pool{New: func() any { return &writer{b: make([]byte, 0, 512)} }}
+
+// maxPooledWriter is the largest buffer put back in the pool, so one large packet (a chunk)
+// does not keep its memory.
+const maxPooledWriter = 64 << 10
+
+// buildPacket builds a packet with f writing its body, in a pooled buffer, and returns it
+// framed in a new slice of its own.
+func buildPacket(id int32, f func(w *writer)) []byte {
+	w := packetWriters.Get().(*writer)
+	w.b = w.b[:frameRoom]
+	w.varint(id)
+	f(w)
+	n := len(w.b) - frameRoom
+	start := frameRoom - varintLen(int32(n))
+	putVarint(w.b[start:], int32(n))
+	out := make([]byte, len(w.b)-start)
+	copy(out, w.b[start:])
+	if cap(w.b) <= maxPooledWriter {
+		w.b = w.b[:0]
+		packetWriters.Put(w)
+	}
+	return out
 }
 
 // body builds a packet body with f.

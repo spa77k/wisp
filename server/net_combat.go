@@ -102,24 +102,24 @@ func (p *Player) sendSwing() {
 // ---- packets ----
 
 func (v *version) setHealthPacket(health float32, food int, saturation float32) []byte {
-	return packet(v.playID("minecraft:set_health"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:set_health"), func(w *writer) {
 		w.f32(health)
 		w.varint(int32(food))
 		w.f32(saturation)
-	}))
+	})
 }
 
 func (v *version) hurtAnimationPacket(eid int32, yaw float32) []byte {
-	return packet(v.playID("minecraft:hurt_animation"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:hurt_animation"), func(w *writer) {
 		w.varint(eid)
 		w.f32(yaw)
-	}))
+	})
 }
 
 // damageEventPacket writes the damage type id from the client's damage_type registry, the
 // attacker (0 for none, the id plus one otherwise, as the packet wants) and where it came from.
 func (v *version) damageEventPacket(target, typ, source int32, x, y, z float64, hasPos bool) []byte {
-	return packet(v.playID("minecraft:damage_event"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:damage_event"), func(w *writer) {
 		w.varint(target)
 		w.varint(typ)
 		if source == 0 {
@@ -135,7 +135,7 @@ func (v *version) damageEventPacket(target, typ, source int32, x, y, z float64, 
 			w.f64(y)
 			w.f64(z)
 		}
-	}))
+	})
 }
 
 func (v *version) combatKillPacket(eid int32, msg Component) []byte {
@@ -147,7 +147,7 @@ func (v *version) combatKillPacket(eid int32, msg Component) []byte {
 // respawnPacket sends the player to the overworld spawn with their game mode. 26.4 dropped the
 // hashed seed and the debug world flag; 26.3 made the game mode and the previous game mode varints.
 func (v *version) respawnPacket(mode GameMode) []byte {
-	return packet(v.playID("minecraft:respawn"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:respawn"), func(w *writer) {
 		w.varint(0) // dimension type: minecraft:overworld
 		w.str("minecraft:overworld")
 		if v.protocol < 778 {
@@ -168,22 +168,22 @@ func (v *version) respawnPacket(mode GameMode) []byte {
 		w.varint(0)   // portal cooldown
 		w.varint(63)  // sea level
 		w.u8(3)       // keep attributes and metadata
-	}))
+	})
 }
 
 func (v *version) motionPacket(eid int32, vx, vy, vz float64) []byte {
-	return packet(v.playID("minecraft:set_entity_motion"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:set_entity_motion"), func(w *writer) {
 		w.varint(eid)
 		writeVelocity(w, vx, vy, vz)
-	}))
+	})
 }
 
 func (v *version) abilitiesPacket(flags byte, flyingSpeed, walkingSpeed float32) []byte {
-	return packet(v.playID("minecraft:player_abilities"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:player_abilities"), func(w *writer) {
 		w.u8(flags)
 		w.f32(flyingSpeed)
 		w.f32(walkingSpeed)
-	}))
+	})
 }
 
 // swingPacket animates an arm swing. 26.2 has it in "animate" (0 main arm, 3 off hand); 26.3
@@ -194,17 +194,17 @@ func (v *version) swingPacket(eid int32, hand Hand) []byte {
 		if hand == OffHand {
 			anim = 3 // swing off hand
 		}
-		return packet(v.playID("minecraft:animate"), body(func(w *writer) {
+		return buildPacket(v.playID("minecraft:animate"), func(w *writer) {
 			w.varint(eid)
 			w.varint(anim)
-		}))
+		})
 	}
-	return packet(v.playID("minecraft:swing_animation"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:swing_animation"), func(w *writer) {
 		w.varint(eid)
 		w.varint(int32(hand))
 		w.varint(1) // animation: whack
 		w.varint(6) // ticks
-	}))
+	})
 }
 
 // writeVelocity writes a velocity in blocks per tick as the packed vector the protocol uses

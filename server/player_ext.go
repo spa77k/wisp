@@ -404,6 +404,21 @@ func (p *Player) seesBody(other *Player) bool {
 	return other != p && !p.hidden[other.eid] && (other.mode != Spectator || p.mode == Spectator)
 }
 
+// forgetPlayer drops what the others keep about a player who left: whether they hide it,
+// the score below its name, and the entities shown only to it or hidden from it.
+func (s *Server) forgetPlayer(p *Player) {
+	for _, o := range s.players {
+		delete(o.hidden, p.eid)
+		if o.belowName != nil {
+			delete(o.belowName.scores, p.name)
+		}
+	}
+	for _, e := range s.world.entities {
+		delete(e.viewers, p.eid)
+		delete(e.hiddenFrom, p.eid)
+	}
+}
+
 // CanSee reports whether this player sees other.
 func (p *Player) CanSee(other *Player) bool { return !p.hidden[other.eid] }
 
@@ -505,11 +520,13 @@ type BossBar struct {
 	color    string // pink, blue, red, green, yellow, purple, white
 	style    string // progress, notched_6, notched_10, notched_12, notched_20
 	players  map[*Player]bool
+	titleKey string // componentKey of the title as last sent
 }
 
 // NewBossBar creates a boss bar. It is shown to nobody until AddPlayer.
 func NewBossBar(title Component, progress float32, color, style string) *BossBar {
-	return &BossBar{id: randomUUID(), title: title, progress: progress, color: color, style: style, players: map[*Player]bool{}}
+	return &BossBar{id: randomUUID(), title: title, progress: progress, color: color, style: style,
+		players: map[*Player]bool{}, titleKey: componentKey(title)}
 }
 
 // AddPlayer shows the bar to a player.
@@ -554,24 +571,38 @@ func (b *BossBar) Players() []*Player {
 // SetTitle changes the text.
 func (b *BossBar) SetTitle(c Component) {
 	b.title = c
-	for p := range b.players {
-		p.sendBossBarTitle(b)
+	key := componentKey(c)
+	if key == b.titleKey && key != "!" {
+		return
 	}
+	b.titleKey = key
+	b.send(3)
 }
 
 // SetProgress changes the fill (0-1).
 func (b *BossBar) SetProgress(v float32) {
-	b.progress = min(max(v, 0), 1)
-	for p := range b.players {
-		p.sendBossBarProgress(b)
+	v = min(max(v, 0), 1)
+	if v == b.progress {
+		return
 	}
+	b.progress = v
+	b.send(2)
 }
 
 // SetStyle changes the color and style.
 func (b *BossBar) SetStyle(color, style string) {
+	if color == b.color && style == b.style {
+		return
+	}
 	b.color, b.style = color, style
+	b.send(4)
+}
+
+// send sends a boss bar action to everyone who sees the bar, built once per version.
+func (b *BossBar) send(action int) {
+	var pv perVersion
 	for p := range b.players {
-		p.sendBossBarStyle(b)
+		p.conn.send(pv.get(p.ver, func(v *version) []byte { return v.bossBarPacket(action, b) }))
 	}
 }
 

@@ -83,14 +83,14 @@ func (a *authenticator) loginRSA(c *Conn, v *version, name string) (*profile, er
 	if _, err := rand.Read(token); err != nil {
 		return nil, err
 	}
-	c.send(packet(v.loginID(v.encryptionRequestName()), body(func(w *writer) {
+	c.send(buildPacket(v.loginID(v.encryptionRequestName()), func(w *writer) {
 		w.str("") // server id (empty for current clients)
 		w.varint(int32(len(a.pubDER)))
 		w.b = append(w.b, a.pubDER...)
 		w.varint(int32(len(token)))
 		w.b = append(w.b, token...)
 		w.bool(true) // should authenticate
-	})))
+	}))
 
 	id, data, err := c.readPacket()
 	if err != nil {
@@ -138,13 +138,13 @@ func (a *authenticator) loginX25519(c *Conn, v *version, name string) (*profile,
 		return nil, err
 	}
 	salt := int64(binary.BigEndian.Uint64(saltBytes[:]))
-	c.send(packet(v.loginID(v.encryptionRequestName()), body(func(w *writer) {
+	c.send(buildPacket(v.loginID(v.encryptionRequestName()), func(w *writer) {
 		w.i64(salt)
 		w.str("") // server name
 		w.varint(int32(len(a.xpub)))
 		w.b = append(w.b, a.xpub...)
 		w.bool(true) // should authenticate
-	})))
+	}))
 
 	id, data, err := c.readPacket()
 	if err != nil {
@@ -247,7 +247,7 @@ func (a *authenticator) loginX25519(c *Conn, v *version, name string) (*profile,
 	}
 
 	// The client enables encryption after this round trip; everything after is encrypted.
-	c.send(packet(v.loginID("minecraft:apply_options"), body(func(w *writer) { w.u8(1) })))
+	c.send(buildPacket(v.loginID("minecraft:apply_options"), func(w *writer) { w.u8(1) }))
 	if id, _, err = c.readPacket(); err != nil || id != v.loginServerID("minecraft:options_applied") {
 		return nil, errors.New("the client did not apply the encryption option")
 	}

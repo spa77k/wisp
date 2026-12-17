@@ -21,9 +21,7 @@ func (w *World) SetSign(x, y, z int, sign Sign) {
 	sg := sign
 	w.signs[blockPos{x, y, z}] = &sg
 	// the chunk carries its block entities, so the cached packets are now stale
-	if c := w.chunks[chunkPos{floorDiv16(x), floorDiv16(z)}]; c != nil {
-		c.packet = [3][]byte{}
-	}
+	w.dropPackets(chunkPos{floorDiv16(x), floorDiv16(z)})
 	w.sendBlockEntity(x, y, z)
 }
 
@@ -40,18 +38,28 @@ const soundRange = 32
 // PlaySound plays a sound to every player within range of a position.
 func (w *World) PlaySound(name, category string, x, y, z float64, volume, pitch float32) {
 	r := soundRange * math.Max(1, float64(volume))
+	short := trimNamespace(name)
+	var pv perVersion
 	for _, p := range w.s.players {
 		if distSq(p.x, p.y, p.z, x, y, z) <= r*r {
-			p.PlaySound(name, category, x, y, z, volume, pitch)
+			if p.messages != nil {
+				p.sounds = append(p.sounds, short)
+			}
+			p.conn.send(pv.get(p.ver, func(v *version) []byte {
+				return v.soundPacket(short, category, x, y, z, volume, pitch)
+			}))
 		}
 	}
 }
 
 // SpawnParticle shows particles to every player within 64 blocks (or everyone if Force).
 func (w *World) SpawnParticle(pt Particle) {
+	var pv perVersion
 	for _, p := range w.s.players {
 		if pt.Force || distSq(p.x, p.y, p.z, pt.X, pt.Y, pt.Z) <= 64*64 {
-			p.SpawnParticle(pt)
+			if pkt := pv.get(p.ver, func(v *version) []byte { return v.particlePacket(pt) }); pkt != nil {
+				p.conn.send(pkt)
+			}
 		}
 	}
 }

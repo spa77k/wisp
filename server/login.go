@@ -70,14 +70,14 @@ func (s *Server) handleStatus(c *Conn) {
 	resp.Players.Online = int(s.online.Load())
 	resp.Description = Text(s.cfg.MOTD)
 	js, _ := json.Marshal(resp)
-	c.send(packet(v.statusID("minecraft:status_response"), body(func(w *writer) { w.str(string(js)) })))
+	c.send(buildPacket(v.statusID("minecraft:status_response"), func(w *writer) { w.str(string(js)) }))
 
 	id, data, err := c.readPacket()
 	if err != nil || id != v.statusServerID("minecraft:ping_request") {
 		return
 	}
 	t := newReader(data).i64()
-	c.send(packet(v.statusID("minecraft:pong_response"), body(func(w *writer) { w.i64(t) })))
+	c.send(buildPacket(v.statusID("minecraft:pong_response"), func(w *writer) { w.i64(t) }))
 	time.Sleep(50 * time.Millisecond) // let the pong go out before closing
 }
 

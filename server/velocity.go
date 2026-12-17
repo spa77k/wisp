@@ -33,11 +33,11 @@ func (f *forwarder) login(c *Conn, v *version) (*profile, string, error) {
 		return nil, "", err
 	}
 	msgID := int32(binary.BigEndian.Uint32(b[:]) & 0x7fffffff)
-	c.send(packet(v.loginID("minecraft:custom_query"), body(func(w *writer) {
+	c.send(buildPacket(v.loginID("minecraft:custom_query"), func(w *writer) {
 		w.varint(msgID)
 		w.str(velocityChannel)
 		w.u8(velocityModernDefault) // no chat keys are needed, so ask for the first version
-	})))
+	}))
 
 	id, data, err := c.readPacket()
 	if err != nil {

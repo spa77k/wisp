@@ -264,9 +264,9 @@ func (w *World) around(x, y, z int) *[6]BlockState {
 const maxShapeUpdates = 512
 
 // updateShapesAround derives again the shapes of the blocks next to a changed block, and
-// next to those that change in turn. sec is the changed block's section.
-func (w *World) updateShapesAround(x, y, z int, sec *section) {
-	if w.derivedBlocks == 0 || !w.derivedNear(x, y, z, sec) {
+// next to those that change in turn.
+func (w *World) updateShapesAround(x, y, z int) {
+	if w.derivedBlocks == 0 || !w.derivedNear(x, y, z) {
 		return
 	}
 	queue := []blockPos{{x, y, z}}
@@ -292,25 +292,21 @@ func (w *World) updateShapesAround(x, y, z int, sec *section) {
 	}
 }
 
-// derivedNear reports whether the section of a position (sec), or a section it touches,
-// holds a block whose shape is derived.
-func (w *World) derivedNear(x, y, z int, sec *section) bool {
-	if sec.derived > 0 {
-		return true
-	}
-	if x&15 != 0 && x&15 != 15 && z&15 != 0 && z&15 != 15 && y&15 != 0 && y&15 != 15 {
-		return false
-	}
+// derivedNear reports whether the section of a position, or a section it touches, holds a
+// block whose shape is derived.
+func (w *World) derivedNear(x, y, z int) bool {
 	check := func(x, y, z int) bool {
 		if y < worldMinY || y >= worldMinY+worldHeight {
 			return false
 		}
 		c := w.chunks[chunkPos{floorDiv16(x), floorDiv16(z)}]
-		if c == nil {
-			return false
-		}
-		sec := c.sections[(y-worldMinY)>>4]
-		return sec != nil && sec.derived > 0
+		return c != nil && c.derived[(y-worldMinY)>>4] > 0
+	}
+	if check(x, y, z) {
+		return true
+	}
+	if x&15 != 0 && x&15 != 15 && z&15 != 0 && z&15 != 15 && y&15 != 0 && y&15 != 15 {
+		return false
 	}
 	switch x & 15 {
 	case 0:

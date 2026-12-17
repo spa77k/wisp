@@ -91,7 +91,7 @@ func TestSetBlock(t *testing.T) {
 		t.Error("set a block above the world")
 	}
 	w.SetBlock(0, 64, 0, Air)
-	if w.Block(0, 64, 0) != Air || w.chunks[chunkPos{0, 0}].sections[8].solid != 0 {
+	if w.Block(0, 64, 0) != Air || w.chunks[chunkPos{0, 0}] != nil {
 		t.Error("removing a block did not update the count")
 	}
 }

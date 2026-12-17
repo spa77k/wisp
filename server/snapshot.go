@@ -55,7 +55,7 @@ func (w *World) Snapshot() WorldSnapshot {
 	for _, cp := range coords {
 		c := w.chunks[cp]
 		for si, sec := range c.sections {
-			if sec == nil || sec.solid == 0 {
+			if sec == nil || c.solid[si] == 0 {
 				continue
 			}
 			for i, v := range sec.blocks {
@@ -92,6 +92,7 @@ func (w *World) Snapshot() WorldSnapshot {
 // pending block ticks are all replaced. Players online are sent the restored world again.
 func (w *World) Restore(snap WorldSnapshot) {
 	w.chunks = map[chunkPos]*chunk{}
+	w.emptyCache = map[chunkPos]*chunkCache{}
 	w.derivedBlocks = 0
 	w.signs = map[blockPos]*Sign{}
 	w.blockEntities = map[blockPos]BlockEntity{}

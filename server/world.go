@@ -203,23 +203,46 @@ func MustBlock(name string) BlockState {
 
 type chunkPos struct{ x, z int32 }
 
+// section holds the blocks of a 16x16x16 section, indexed y<<8 | z<<4 | x. A section
+// without blocks is not kept.
 type section struct {
-	blocks [4096]uint16 // index y<<8 | z<<4 | x
-	solid  int          // non-air blocks
-	// derived counts the blocks whose shape comes from the neighbours (see shape.go)
-	derived int
+	blocks [4096]uint16
 }
 
+// chunkCache holds what is worked out from a chunk and its eight neighbours: the light and
+// the chunk data packet per version. A nil field is stale or not built yet.
+type chunkCache struct {
+	packet [3][]byte
+	light  *chunkLight
+}
+
+// chunk holds the sections of a chunk that have blocks. A chunk without blocks is not kept.
 type chunk struct {
 	sections [sectionCount]*section
-	// cached chunk data packet per version, nil when stale or not sent yet
-	packet [3][]byte
+	solid    [sectionCount]int16 // non-air blocks per section
+	// derived counts the blocks per section whose shape comes from the neighbours (see shape.go)
+	derived [sectionCount]int16
+	chunkCache
+}
+
+// empty reports whether no section of the chunk is kept.
+func (c *chunk) empty() bool {
+	for _, sec := range c.sections {
+		if sec != nil {
+			return false
+		}
+	}
+	return true
 }
 
 type World struct {
 	s      *Server
 	chunks map[chunkPos]*chunk
 	spawn  Location
+
+	// emptyCache caches the light and packets of chunks without blocks next to a chunk with
+	// blocks. Chunks with no blocks around them are not kept here.
+	emptyCache map[chunkPos]*chunkCache
 
 	blockEntities map[blockPos]BlockEntity
 	entities      map[int32]*Entity
@@ -231,12 +254,20 @@ type World struct {
 
 	// derivedBlocks counts the blocks whose shape comes from the neighbours (see shape.go)
 	derivedBlocks int
+
+	// batch collects the block changes of SetBlocks to send them together; nil otherwise
+	batch *blockBatch
+
+	// work buffers of light, reused between chunks
+	lightDamp, lightSky, lightBlk []uint8
+	lightQueue                    []int32
 }
 
 func newWorld(s *Server) *World {
 	return &World{
 		s: s, spawn: Location{X: 0.5, Y: 65, Z: 0.5},
 		chunks:        map[chunkPos]*chunk{},
+		emptyCache:    map[chunkPos]*chunkCache{},
 		blockEntities: map[blockPos]BlockEntity{},
 		entities:      map[int32]*Entity{},
 		signs:         map[blockPos]*Sign{},
@@ -277,24 +308,101 @@ func (w *World) SetBlock(x, y, z int, b BlockState) {
 	if b.shapeFlags()&shapeDerived != 0 {
 		b = deriveShape(b, w.around(x, y, z))
 	}
-	if sec := w.place(x, y, z, b); sec != nil {
-		w.updateShapesAround(x, y, z, sec)
+	if w.place(x, y, z, b) {
+		w.updateShapesAround(x, y, z)
 	}
 }
 
-// place stores a block, shows it and tells the modules. It returns the block's section, or
-// nil when the block did not change.
-func (w *World) place(x, y, z int, b BlockState) *section {
-	old, sec := w.set(x, y, z, b)
-	if sec == nil {
-		return nil
+// BlockChange is one block of SetBlocks.
+type BlockChange struct {
+	X, Y, Z int
+	Block   BlockState
+}
+
+// SetBlocks changes many blocks as SetBlock does, one after another, and shows the changes
+// together: one packet per 16x16x16 section that changed (a single block update when only one
+// block of it did).
+func (w *World) SetBlocks(changes []BlockChange) {
+	if w.batch != nil { // called from a handler of an outer SetBlocks: that one sends
+		for _, c := range changes {
+			w.SetBlock(c.X, c.Y, c.Z, c.Block)
+		}
+		return
 	}
-	cx, cz := floorDiv16(x), floorDiv16(z)
-	w.s.broadcastPacket(func(v *version) []byte {
-		return v.blockChangePacket(x, y, z, b)
-	}, nil, func(p *Player) bool { return w.inView(p, cx, cz) })
+	w.batch = &blockBatch{}
+	defer func() {
+		bt := w.batch
+		w.batch = nil
+		w.flushBatch(bt)
+	}()
+	for _, c := range changes {
+		w.SetBlock(c.X, c.Y, c.Z, c.Block)
+	}
+}
+
+// sectionKey names a 16x16x16 section by its section coordinates.
+type sectionKey struct{ x, y, z int32 }
+
+// blockBatch is the block changes waiting to be sent by SetBlocks, by section in the order
+// they first changed.
+type blockBatch struct {
+	order []sectionKey
+	pos   map[sectionKey][]blockPos
+	seen  map[blockPos]bool
+}
+
+func (bt *blockBatch) add(x, y, z int) {
+	p := blockPos{x, y, z}
+	if bt.seen[p] {
+		return
+	}
+	if bt.seen == nil {
+		bt.seen = map[blockPos]bool{}
+		bt.pos = map[sectionKey][]blockPos{}
+	}
+	bt.seen[p] = true
+	k := sectionKey{floorDiv16(x), floorDiv16(y), floorDiv16(z)}
+	if _, ok := bt.pos[k]; !ok {
+		bt.order = append(bt.order, k)
+	}
+	bt.pos[k] = append(bt.pos[k], p)
+}
+
+// flushBatch sends the changed blocks as they are now.
+func (w *World) flushBatch(bt *blockBatch) {
+	for _, k := range bt.order {
+		ps := bt.pos[k]
+		filter := func(p *Player) bool { return w.inView(p, k.x, k.z) }
+		if len(ps) == 1 {
+			p := ps[0]
+			b := w.Block(p.x, p.y, p.z)
+			w.s.broadcastPacket(func(v *version) []byte { return v.blockChangePacket(p.x, p.y, p.z, b) }, nil, filter)
+			continue
+		}
+		states := make([]BlockState, len(ps))
+		for i, p := range ps {
+			states[i] = w.Block(p.x, p.y, p.z)
+		}
+		w.s.broadcastPacket(func(v *version) []byte { return v.sectionBlocksPacket(k, ps, states) }, nil, filter)
+	}
+}
+
+// place stores a block, shows it and tells the modules. It reports whether the block changed.
+func (w *World) place(x, y, z int, b BlockState) bool {
+	old, changed := w.set(x, y, z, b)
+	if !changed {
+		return false
+	}
+	if w.batch != nil {
+		w.batch.add(x, y, z)
+	} else {
+		cx, cz := floorDiv16(x), floorDiv16(z)
+		w.s.broadcastPacket(func(v *version) []byte {
+			return v.blockChangePacket(x, y, z, b)
+		}, nil, func(p *Player) bool { return w.inView(p, cx, cz) })
+	}
 	w.s.fireBlockChange(x, y, z, old, b)
-	return sec
+	return true
 }
 
 // Fill sets every block in the box between two corners (inclusive).
@@ -308,17 +416,27 @@ func (w *World) Fill(x1, y1, z1, x2, y2, z2 int, b BlockState) {
 	}
 }
 
-// set stores a block and returns the previous state and the block's section, or a nil
-// section when nothing changed.
-func (w *World) set(x, y, z int, b BlockState) (old BlockState, changed *section) {
+// SectionHasBlocks reports whether the 16x16x16 section holding a position has any block
+// other than air (false outside the world's height).
+func (w *World) SectionHasBlocks(x, y, z int) bool {
+	if y < worldMinY || y >= worldMinY+worldHeight {
+		return false
+	}
+	c := w.chunks[chunkPos{floorDiv16(x), floorDiv16(z)}]
+	return c != nil && c.solid[(y-worldMinY)>>4] > 0
+}
+
+// set stores a block and returns the previous state and whether it changed. A section left
+// without blocks is let go, and so is a chunk left without sections.
+func (w *World) set(x, y, z int, b BlockState) (old BlockState, changed bool) {
 	if y < worldMinY || y >= worldMinY+worldHeight || b < 0 || b > maxBlockState {
-		return Air, nil
+		return Air, false
 	}
 	pos := chunkPos{floorDiv16(x), floorDiv16(z)}
 	c := w.chunks[pos]
 	if c == nil {
 		if b == Air {
-			return Air, nil
+			return Air, false
 		}
 		c = &chunk{}
 		w.chunks[pos] = c
@@ -327,7 +445,7 @@ func (w *World) set(x, y, z int, b BlockState) (old BlockState, changed *section
 	sec := c.sections[si]
 	if sec == nil {
 		if b == Air {
-			return Air, nil
+			return Air, false
 		}
 		sec = &section{}
 		c.sections[si] = sec
@@ -335,29 +453,29 @@ func (w *World) set(x, y, z int, b BlockState) (old BlockState, changed *section
 	i := (y&15)<<8 | (z&15)<<4 | (x & 15)
 	old = BlockState(sec.blocks[i])
 	if old == b {
-		return old, nil
+		return old, false
 	}
 	sec.blocks[i] = uint16(b)
 	switch {
 	case old == Air:
-		sec.solid++
+		c.solid[si]++
 	case b == Air:
-		sec.solid--
+		c.solid[si]--
 	}
 	if old.shapeFlags()&shapeDerived != 0 {
-		sec.derived--
+		c.derived[si]--
 		w.derivedBlocks--
 	}
 	if b.shapeFlags()&shapeDerived != 0 {
-		sec.derived++
+		c.derived[si]++
 		w.derivedBlocks++
 	}
 	// the light of the chunks around it may change too
-	for dz := int32(-1); dz <= 1; dz++ {
-		for dx := int32(-1); dx <= 1; dx++ {
-			if n := w.chunks[chunkPos{pos.x + dx, pos.z + dz}]; n != nil {
-				n.packet = [3][]byte{}
-			}
+	w.invalidateAround(pos)
+	if c.solid[si] == 0 && c.derived[si] == 0 {
+		c.sections[si] = nil
+		if c.empty() {
+			delete(w.chunks, pos)
 		}
 	}
 	if len(w.blockEntities) > 0 {
@@ -369,13 +487,50 @@ func (w *World) set(x, y, z int, b BlockState) (old BlockState, changed *section
 	if len(w.signs) > 0 && !isSignBlock(b) {
 		delete(w.signs, blockPos{x, y, z}) // the text goes with the block
 	}
-	return old, sec
+	return old, true
 }
+
+// invalidateAround drops the cached light and packets of a chunk and its eight neighbours.
+func (w *World) invalidateAround(pos chunkPos) {
+	for dz := int32(-1); dz <= 1; dz++ {
+		for dx := int32(-1); dx <= 1; dx++ {
+			p := chunkPos{pos.x + dx, pos.z + dz}
+			if n := w.chunks[p]; n != nil {
+				n.chunkCache = chunkCache{}
+			}
+			if len(w.emptyCache) > 0 {
+				delete(w.emptyCache, p)
+			}
+		}
+	}
+}
+
+// dropPackets drops the cached packets of a chunk (its light stays).
+func (w *World) dropPackets(pos chunkPos) {
+	if c := w.chunks[pos]; c != nil {
+		c.packet = [3][]byte{}
+	}
+	if e := w.emptyCache[pos]; e != nil {
+		e.packet = [3][]byte{}
+	}
+}
+
+// signBlocks marks the block states that can hold a sign's text.
+var signBlocks = func() []bool {
+	out := make([]bool, maxBlockState+1)
+	for _, bi := range blocksByID {
+		if strings.HasSuffix(bi.name, "_sign") {
+			for st := bi.min; st <= bi.max; st++ {
+				out[st] = true
+			}
+		}
+	}
+	return out
+}()
 
 // isSignBlock reports whether a block can hold a sign's text.
 func isSignBlock(b BlockState) bool {
-	name := b.Name()
-	return strings.HasSuffix(name, "_sign")
+	return b >= 0 && int(b) < len(signBlocks) && signBlocks[b]
 }
 
 // ---- sending chunks ----
@@ -420,17 +575,28 @@ func (w *World) sendInitialChunks(p *Player) {
 	p.conn.send(v.levelChunksLoadStartPacket())
 	p.conn.send(v.updateViewPositionPacket(p.chunkX, p.chunkZ))
 	vd := int32(w.s.cfg.ViewDistance)
-	var out []byte
-	n := int32(0)
+	pkts := make([][]byte, 0, (2*vd+1)*(2*vd+1))
 	for cz := p.chunkZ - vd; cz <= p.chunkZ+vd; cz++ {
 		for cx := p.chunkX - vd; cx <= p.chunkX+vd; cx++ {
-			out = append(out, w.chunkPacket(cx, cz, v)...)
-			n++
+			pkts = append(pkts, w.chunkPacket(cx, cz, v))
 		}
 	}
 	p.conn.send(v.chunkBatchStartPacket())
-	p.conn.send(out)
-	p.conn.send(v.chunkBatchFinishedPacket(n))
+	p.conn.send(joinPackets(pkts))
+	p.conn.send(v.chunkBatchFinishedPacket(int32(len(pkts))))
+}
+
+// joinPackets puts packets one after another in one new slice.
+func joinPackets(pkts [][]byte) []byte {
+	n := 0
+	for _, b := range pkts {
+		n += len(b)
+	}
+	out := make([]byte, 0, n)
+	for _, b := range pkts {
+		out = append(out, b...)
+	}
+	return out
 }
 
 // updateView sends the chunks that came into view when the player crossed into another chunk,
@@ -445,13 +611,11 @@ func (w *World) updateView(p *Player) {
 	p.chunkX, p.chunkZ = cx, cz
 	v := p.ver
 	p.conn.send(v.updateViewPositionPacket(cx, cz))
-	var out []byte
-	n := int32(0)
+	var pkts [][]byte
 	for z := cz - vd; z <= cz+vd; z++ {
 		for x := cx - vd; x <= cx+vd; x++ {
 			if abs32(x-ox) > vd || abs32(z-oz) > vd {
-				out = append(out, w.chunkPacket(x, z, v)...)
-				n++
+				pkts = append(pkts, w.chunkPacket(x, z, v))
 			}
 		}
 	}
@@ -462,85 +626,196 @@ func (w *World) updateView(p *Player) {
 			}
 		}
 	}
-	if n > 0 {
+	if len(pkts) > 0 {
 		p.conn.send(v.chunkBatchStartPacket())
-		p.conn.send(out)
-		p.conn.send(v.chunkBatchFinishedPacket(n))
+		p.conn.send(joinPackets(pkts))
+		p.conn.send(v.chunkBatchFinishedPacket(int32(len(pkts))))
 	}
+}
+
+// blocksAround reports whether a chunk next to pos (not pos itself) has blocks.
+func (w *World) blocksAround(pos chunkPos) bool {
+	for dz := int32(-1); dz <= 1; dz++ {
+		for dx := int32(-1); dx <= 1; dx++ {
+			if (dx != 0 || dz != 0) && w.chunks[chunkPos{pos.x + dx, pos.z + dz}] != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// cacheOf returns where the light and packets of a chunk are cached, or nil for a chunk with
+// no blocks in or around it, whose light is empty.
+func (w *World) cacheOf(pos chunkPos) *chunkCache {
+	if c := w.chunks[pos]; c != nil {
+		return &c.chunkCache
+	}
+	if !w.blocksAround(pos) {
+		return nil
+	}
+	e := w.emptyCache[pos]
+	if e == nil {
+		e = &chunkCache{}
+		w.emptyCache[pos] = e
+	}
+	return e
+}
+
+// noLight is the light of a chunk with no blocks in or around it. It is shared: never change it.
+var noLight chunkLight
+
+// chunkLightOf returns the (cached) light of a chunk. The result must not be changed.
+func (w *World) chunkLightOf(cx, cz int32) *chunkLight {
+	cache := w.cacheOf(chunkPos{cx, cz})
+	if cache == nil {
+		return &noLight
+	}
+	if cache.light == nil {
+		l := w.light(cx, cz)
+		cache.light = &l
+	}
+	return cache.light
 }
 
 // chunkPacket builds (or reuses) the Chunk Data packet with its light.
 func (w *World) chunkPacket(cx, cz int32, v *version) []byte {
-	c := w.chunks[chunkPos{cx, cz}]
-	if c != nil && c.packet[v.packetIndex] != nil {
-		return c.packet[v.packetIndex]
-	}
-	data := newWriter()
-	for i := 0; i < sectionCount; i++ {
-		var sec *section
-		if c != nil {
-			sec = c.sections[i]
+	pos := chunkPos{cx, cz}
+	cache := w.cacheOf(pos)
+	if cache == nil {
+		if len(w.signs) == 0 {
+			return v.emptyChunkPacket(cx, cz)
 		}
-		writeSection(data, sec, v)
+		return w.buildChunkPacket(cx, cz, v, &noLight)
 	}
+	if pkt := cache.packet[v.packetIndex]; pkt != nil {
+		return pkt
+	}
+	pkt := w.buildChunkPacket(cx, cz, v, w.chunkLightOf(cx, cz))
+	cache.packet[v.packetIndex] = pkt
+	return pkt
+}
+
+// buildChunkPacket builds the Chunk Data packet of a chunk with the given light.
+func (w *World) buildChunkPacket(cx, cz int32, v *version, light *chunkLight) []byte {
+	c := w.chunks[chunkPos{cx, cz}]
 	b := newWriter()
 	b.i32(cx)
 	b.i32(cz)
 	b.varint(0) // no heightmaps
+	writeChunkData(b, c, v)
+	w.writeChunkBlockEntities(b, cx, cz, v)
+	writeLight(b, v, *light)
+	return packet(v.playID("minecraft:level_chunk_with_light"), b.b)
+}
+
+// writeChunkData writes the size and the sections of a chunk (nil for one without blocks).
+func writeChunkData(b *writer, c *chunk, v *version) {
+	data := newWriter()
+	for i := 0; i < sectionCount; i++ {
+		var sec *section
+		solid := 0
+		if c != nil {
+			sec, solid = c.sections[i], int(c.solid[i])
+		}
+		writeSection(data, sec, solid, v)
+	}
 	b.varint(int32(len(data.b)))
 	b.b = append(b.b, data.b...)
-	w.writeChunkBlockEntities(b, cx, cz, v)
-	writeLight(b, v, w.light(cx, cz))
-	pkt := packet(v.playID("minecraft:level_chunk_with_light"), b.b)
-	if c != nil {
-		c.packet[v.packetIndex] = pkt
-	}
-	return pkt
+}
+
+// emptyChunkPacket returns the packet of a chunk without blocks, signs or light around it.
+// Such packets differ only in the coordinates, so one built ahead is copied.
+func (v *version) emptyChunkPacket(cx, cz int32) []byte {
+	v.emptyChunkOnce.Do(func() {
+		b := newWriter()
+		b.i32(0)
+		b.i32(0)
+		b.varint(0) // no heightmaps
+		writeChunkData(b, nil, v)
+		b.varint(0) // no block entities
+		writeLight(b, v, noLight)
+		v.emptyChunk = packet(v.playID("minecraft:level_chunk_with_light"), b.b)
+		v.emptyChunkAt = len(v.emptyChunk) - len(b.b)
+	})
+	out := make([]byte, len(v.emptyChunk))
+	copy(out, v.emptyChunk)
+	at := out[v.emptyChunkAt:]
+	at[0], at[1], at[2], at[3] = byte(cx>>24), byte(cx>>16), byte(cx>>8), byte(cx)
+	at[4], at[5], at[6], at[7] = byte(cz>>24), byte(cz>>16), byte(cz>>8), byte(cz)
+	return out
 }
 
 // writeSection writes block states (single value, indirect palette, or direct) and one biome.
-func writeSection(w *writer, sec *section, ver *version) {
-	if sec == nil || sec.solid == 0 {
+// solid is the number of non-air blocks in the section.
+func writeSection(w *writer, sec *section, solid int, ver *version) {
+	if sec == nil || solid == 0 {
 		w.i16(0)
 		w.i16(0) // fluid count
 		w.u8(0)
 		w.varint(int32(Air))
 	} else {
-		w.i16(int16(sec.solid))
+		w.i16(int16(solid))
 		w.i16(0)
-		index := map[uint16]int{}
-		var palette []uint16
-		converted := make([]uint16, len(sec.blocks))
+		// The palette lists the states in the order they first appear. A section with more
+		// than 256 states is sent with the direct palette, so no more are tracked.
+		var palette [256]uint16
+		var converted [4096]uint16
+		var index [4096]uint8
+		n, direct := 0, false
+		last, lastIdx := -1, 0
 		for i, b := range sec.blocks {
 			cb := uint16(ver.block(BlockState(b)))
 			converted[i] = cb
-			if _, ok := index[cb]; !ok {
-				index[cb] = len(palette)
-				palette = append(palette, cb)
+			if direct {
+				continue
 			}
+			if int(cb) == last {
+				index[i] = uint8(lastIdx)
+				continue
+			}
+			j := 0
+			for j < n && palette[j] != cb {
+				j++
+			}
+			if j == n {
+				if n == len(palette) {
+					direct = true
+					continue
+				}
+				palette[n] = cb
+				n++
+			}
+			index[i] = uint8(j)
+			last, lastIdx = int(cb), j
 		}
-		if len(palette) == 1 {
+		if !direct && n == 1 {
 			w.u8(0)
 			w.varint(int32(palette[0]))
 		} else {
-			bpe := max(4, bits.Len(uint(len(palette)-1)))
-			direct := bpe > 8
-			if direct {
-				bpe = ver.stateBits
+			bpe := ver.stateBits
+			if !direct {
+				bpe = max(4, bits.Len(uint(n-1)))
 			}
 			w.u8(byte(bpe))
 			if !direct {
-				w.varint(int32(len(palette)))
-				for _, b := range palette {
+				w.varint(int32(n))
+				for _, b := range palette[:n] {
 					w.varint(int32(b))
 				}
 			}
 			perLong := 64 / bpe
-			longs := make([]uint64, (4096+perLong-1)/perLong)
+			var buf [1024]uint64
+			var longs []uint64
+			if nl := (4096 + perLong - 1) / perLong; nl <= len(buf) {
+				longs = buf[:nl]
+			} else {
+				longs = make([]uint64, nl)
+			}
 			for i, b := range converted {
 				v := uint64(b)
 				if !direct {
-					v = uint64(index[b])
+					v = uint64(index[i])
 				}
 				longs[i/perLong] |= v << (uint(i%perLong) * uint(bpe))
 			}

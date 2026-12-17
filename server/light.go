@@ -66,7 +66,7 @@ func (w *World) LightAt(x, y, z int) (sky, block int) {
 		return 0, 0
 	}
 	cx, cz := chunkCoord(float64(x)), chunkCoord(float64(z))
-	l := w.light(cx, cz)
+	l := w.chunkLightOf(cx, cz)
 	si := (y - worldMinY) >> 4
 	pi := si + 1
 	i := (y&15)<<8 | (z&15)<<4 | (x & 15)
@@ -105,8 +105,8 @@ func (c *chunk) occupiedSections() (lo, hi int, ok bool) {
 		return 0, 0, false
 	}
 	lo, hi = sectionCount, -1
-	for i, sec := range c.sections {
-		if sec != nil && sec.solid > 0 {
+	for i, n := range c.solid {
+		if n > 0 {
 			lo, hi = min(lo, i), max(hi, i)
 		}
 	}
@@ -138,11 +138,10 @@ func (w *World) light(cx, cz int32) chunkLight {
 	const size = 48
 	height := (hi - lo + 3) * 16
 	cells := size * size * height
-	damp := make([]uint8, cells)
-	sky := make([]uint8, cells)
-	blk := make([]uint8, cells)
+	damp := reuse(&w.lightDamp, cells)
+	blk := reuse(&w.lightBlk, cells)
 	idx := func(x, y, z int) int { return (y*size+z)*size + x }
-	var queue []int32
+	queue := w.lightQueue[:0]
 	for dz := 0; dz < 3; dz++ {
 		for dx := 0; dx < 3; dx++ {
 			c := w.chunks[chunkPos{cx + int32(dx) - 1, cz + int32(dz) - 1}]
@@ -151,7 +150,7 @@ func (w *World) light(cx, cz int32) chunkLight {
 			}
 			for si := max(lo-1, 0); si <= min(hi+1, sectionCount-1); si++ {
 				sec := c.sections[si]
-				if sec == nil || sec.solid == 0 {
+				if sec == nil || c.solid[si] == 0 {
 					continue
 				}
 				yOff := (si - lo + 1) * 16
@@ -171,38 +170,44 @@ func (w *World) light(cx, cz int32) chunkLight {
 			}
 		}
 	}
-	spread(blk, damp, queue, size, height)
+	queue = spread(blk, damp, queue, size, height)
 
-	// Sky light comes straight down until the first block that dims it, then spreads.
-	queue = queue[:0]
-	for z := 0; z < size; z++ {
-		for x := 0; x < size; x++ {
-			for y := height - 1; y >= 0; y-- {
-				j := idx(x, y, z)
-				if damp[j] != 0 {
-					break
-				}
-				sky[j] = 15
-			}
-		}
-	}
-	for z := 0; z < size; z++ {
-		for x := 0; x < size; x++ {
-			for y := 0; y < height; y++ {
-				j := idx(x, y, z)
-				if sky[j] != 15 {
-					continue
-				}
-				// Only sources next to a darker cell need to spread.
-				if (y > 0 && sky[j-size*size] != 15) ||
-					(x > 0 && sky[j-1] != 15) || (x < size-1 && sky[j+1] != 15) ||
-					(z > 0 && sky[j-size] != 15) || (z < size-1 && sky[j+size] != 15) {
-					queue = append(queue, int32(j))
+	// Only a chunk with blocks is sent sky light, so the others skip it.
+	var sky []uint8
+	if own {
+		// Sky light comes straight down until the first block that dims it, then spreads.
+		sky = reuse(&w.lightSky, cells)
+		queue = queue[:0]
+		for z := 0; z < size; z++ {
+			for x := 0; x < size; x++ {
+				for y := height - 1; y >= 0; y-- {
+					j := idx(x, y, z)
+					if damp[j] != 0 {
+						break
+					}
+					sky[j] = 15
 				}
 			}
 		}
+		for z := 0; z < size; z++ {
+			for x := 0; x < size; x++ {
+				for y := 0; y < height; y++ {
+					j := idx(x, y, z)
+					if sky[j] != 15 {
+						continue
+					}
+					// Only sources next to a darker cell need to spread.
+					if (y > 0 && sky[j-size*size] != 15) ||
+						(x > 0 && sky[j-1] != 15) || (x < size-1 && sky[j+1] != 15) ||
+						(z > 0 && sky[j-size] != 15) || (z < size-1 && sky[j+size] != 15) {
+						queue = append(queue, int32(j))
+					}
+				}
+			}
+		}
+		queue = spread(sky, damp, queue, size, height)
 	}
-	spread(sky, damp, queue, size, height)
+	w.lightQueue = queue[:0]
 
 	pack := func(levels []uint8, s int) []byte {
 		arr := make([]byte, 2048)
@@ -241,9 +246,21 @@ func (w *World) light(cx, cz int32) chunkLight {
 	return out
 }
 
+// reuse returns n zeroed bytes from *buf, growing it as needed.
+func reuse(buf *[]uint8, n int) []uint8 {
+	if cap(*buf) < n {
+		*buf = make([]uint8, n)
+		return *buf
+	}
+	b := (*buf)[:n]
+	clear(b)
+	return b
+}
+
 // spread floods light out from the queued cells: each step loses max(1, dampening) of the cell
 // it enters, and nothing enters a cell with dampening 15.
-func spread(levels, damp []uint8, queue []int32, size, height int) {
+// It returns the queue, whose buffer the caller may use again.
+func spread(levels, damp []uint8, queue []int32, size, height int) []int32 {
 	layer := size * size
 	for head := 0; head < len(queue); head++ {
 		j := int(queue[head])
@@ -281,6 +298,7 @@ func spread(levels, damp []uint8, queue []int32, size, height int) {
 			}
 		}
 	}
+	return queue
 }
 
 // writeLight writes the light part of a chunk packet: the sky and block light masks, the empty

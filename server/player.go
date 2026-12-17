@@ -61,9 +61,13 @@ type Player struct {
 
 	// the position last sent to other players (movement is sent as a difference)
 	lastX, lastY, lastZ float64
-	pendingTeleport     bool
-	tid                 int32
-	chunkX, chunkZ      int32 // center of the chunks the client has
+	// the rotation last sent to other players as angle bytes; not known while rotSent is false
+	// (after a teleport or a spawn, which send the rotation in other ways)
+	rotSent            bool
+	sentYaw, sentPitch int8
+	pendingTeleport    bool
+	tid                int32
+	chunkX, chunkZ     int32 // center of the chunks the client has
 
 	kaID     int64
 	kaAt     int64 // tick the unanswered keep-alive was sent, 0 when answered
@@ -183,6 +187,7 @@ func (p *Player) Teleport(loc Location) {
 	p.pendingTeleport = true
 	p.conn.send(p.ver.positionPacket(p.tid, loc))
 	p.lastX, p.lastY, p.lastZ = p.x, p.y, p.z
+	p.rotSent = false
 	if p.online {
 		p.s.broadcastPacket(func(v *version) []byte { return v.playerPositionSyncPacket(p) }, p, nil)
 		p.s.world.updateView(p)

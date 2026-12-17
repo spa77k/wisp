@@ -21,15 +21,15 @@ func (v *version) subtitleTextPacket(c Component) []byte {
 }
 
 func (v *version) titlesAnimationPacket(fadeIn, stay, fadeOut int) []byte {
-	return packet(v.playID("minecraft:set_titles_animation"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:set_titles_animation"), func(w *writer) {
 		w.i32(int32(fadeIn))
 		w.i32(int32(stay))
 		w.i32(int32(fadeOut))
-	}))
+	})
 }
 
 func (v *version) clearTitlesPacket(reset bool) []byte {
-	return packet(v.playID("minecraft:clear_titles"), body(func(w *writer) { w.bool(reset) }))
+	return buildPacket(v.playID("minecraft:clear_titles"), func(w *writer) { w.bool(reset) })
 }
 
 func (v *version) tabListPacket(header, footer Component) []byte {
@@ -51,7 +51,7 @@ var soundCategories = map[string]int32{
 }
 
 func (v *version) soundPacket(name, category string, x, y, z float64, volume, pitch float32) []byte {
-	return packet(v.playID("minecraft:sound"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:sound"), func(w *writer) {
 		if id := v.id("sound_event", name); id >= 0 {
 			w.varint(id + 1)
 		} else {
@@ -70,7 +70,7 @@ func (v *version) soundPacket(name, category string, x, y, z float64, volume, pi
 		w.f32(volume)
 		w.f32(pitch)
 		w.i64(0) // seed
-	}))
+	})
 }
 
 // ---- particles ----
@@ -95,7 +95,7 @@ func (v *version) particlePacket(pt Particle) []byte {
 	if st < 0 {
 		st = 1
 	}
-	return packet(v.playID("minecraft:level_particles"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:level_particles"), func(w *writer) {
 		if v.protocol < 777 {
 			// 26.2: positions and counts first, the particle (with its data) last.
 			w.bool(pt.Force) // override limiter
@@ -129,7 +129,7 @@ func (v *version) particlePacket(pt Particle) []byte {
 		w.f32(pt.Speed)
 		w.varint(int32(st))
 		w.varint(0) // randomization: default
-	}))
+	})
 }
 
 // particleDataKnown reports whether writeParticleData knows the shape of a particle's data.
@@ -198,7 +198,7 @@ var bossBarStyles = map[string]int32{
 
 // bossBarPacket writes one boss bar action: 0 add, 1 remove, 2 progress, 3 title, 4 style.
 func (v *version) bossBarPacket(action int, b *BossBar) []byte {
-	return packet(v.playID("minecraft:boss_event"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:boss_event"), func(w *writer) {
 		w.uuid(b.id)
 		w.varint(int32(action))
 		switch action {
@@ -216,7 +216,7 @@ func (v *version) bossBarPacket(action int, b *BossBar) []byte {
 			w.varint(bossBarColors[strings.ToLower(b.color)])
 			w.varint(bossBarStyles[strings.ToLower(b.style)])
 		}
-	}))
+	})
 }
 
 // ---- scoreboards ----
@@ -229,7 +229,7 @@ const (
 
 // objectivePacket writes one scoreboard objective action: 0 create, 1 remove, 2 update.
 func (v *version) objectivePacket(name string, action byte, title Component) []byte {
-	return packet(v.playID("minecraft:set_objective"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:set_objective"), func(w *writer) {
 		w.str(name)
 		w.u8(action)
 		if action == 0 || action == 2 {
@@ -237,21 +237,21 @@ func (v *version) objectivePacket(name string, action byte, title Component) []b
 			w.varint(0)   // type: integer
 			w.bool(false) // default number format
 		}
-	}))
+	})
 }
 
 // displayObjectivePacket shows an objective in a slot: 0 list, 1 sidebar, 2 below name.
 // An empty name clears the slot.
 func (v *version) displayObjectivePacket(position byte, name string) []byte {
-	return packet(v.playID("minecraft:set_display_objective"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:set_display_objective"), func(w *writer) {
 		w.u8(position)
 		w.str(name)
-	}))
+	})
 }
 
 // scorePacket sets a score; display, when not nil, is the text shown for the holder.
 func (v *version) scorePacket(holder, objective string, value int, display Component) []byte {
-	return packet(v.playID("minecraft:set_score"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:set_score"), func(w *writer) {
 		w.str(holder)
 		w.str(objective)
 		w.varint(int32(value))
@@ -262,11 +262,11 @@ func (v *version) scorePacket(holder, objective string, value int, display Compo
 			w.b = append(w.b, display.nbt()...)
 		}
 		w.bool(false) // default number format
-	}))
+	})
 }
 
 func (v *version) resetScorePacket(holder, objective string) []byte {
-	return packet(v.playID("minecraft:reset_score"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:reset_score"), func(w *writer) {
 		w.str(holder)
 		if objective == "" {
 			w.bool(false)
@@ -274,7 +274,7 @@ func (v *version) resetScorePacket(holder, objective string) []byte {
 			w.bool(true)
 			w.str(objective)
 		}
-	}))
+	})
 }
 
 // ---- teams ----
@@ -334,7 +334,7 @@ func writeTeamSettings(w *writer, t *Team) {
 }
 
 func (v *version) teamPacket(t *Team, action byte, members []string) []byte {
-	return packet(v.playID("minecraft:set_player_team"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:set_player_team"), func(w *writer) {
 		w.str(t.Name)
 		w.u8(action)
 		switch action {
@@ -352,7 +352,7 @@ func (v *version) teamPacket(t *Team, action byte, members []string) []byte {
 				w.str(m)
 			}
 		}
-	}))
+	})
 }
 
 // ---- effects, attributes, experience ----
@@ -362,7 +362,7 @@ func (v *version) effectPacket(eid int32, e PotionEffect) []byte {
 	if id < 0 {
 		return nil
 	}
-	return packet(v.playID("minecraft:update_mob_effect"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:update_mob_effect"), func(w *writer) {
 		w.varint(eid)
 		w.varint(id)
 		w.varint(int32(e.Amplifier))
@@ -375,7 +375,7 @@ func (v *version) effectPacket(eid int32, e PotionEffect) []byte {
 			flags |= 0x04
 		}
 		w.u8(flags)
-	}))
+	})
 }
 
 func (v *version) removeEffectPacket(eid int32, typ string) []byte {
@@ -383,10 +383,10 @@ func (v *version) removeEffectPacket(eid int32, typ string) []byte {
 	if id < 0 {
 		return nil
 	}
-	return packet(v.playID("minecraft:remove_mob_effect"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:remove_mob_effect"), func(w *writer) {
 		w.varint(eid)
 		w.varint(id)
-	}))
+	})
 }
 
 func (v *version) attributePacket(eid int32, name string, base float64) []byte {
@@ -394,27 +394,27 @@ func (v *version) attributePacket(eid int32, name string, base float64) []byte {
 	if id < 0 {
 		return nil
 	}
-	return packet(v.playID("minecraft:update_attributes"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:update_attributes"), func(w *writer) {
 		w.varint(eid)
 		w.varint(1)
 		w.varint(id)
 		w.f64(base)
 		w.varint(0) // no modifiers
-	}))
+	})
 }
 
 func (v *version) experiencePacket(bar float32, level int) []byte {
-	return packet(v.playID("minecraft:set_experience"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:set_experience"), func(w *writer) {
 		w.f32(bar)
 		w.varint(int32(level))
 		w.varint(0) // total experience: the API tracks only the level
-	}))
+	})
 }
 
 // ---- resource packs ----
 
 func (v *version) resourcePackPushPacket(id UUID, url, hash string, required bool, prompt Component) []byte {
-	return packet(v.playID("minecraft:resource_pack_push"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:resource_pack_push"), func(w *writer) {
 		w.uuid(id)
 		w.str(url)
 		w.str(hash)
@@ -425,7 +425,7 @@ func (v *version) resourcePackPushPacket(id UUID, url, hash string, required boo
 			w.bool(true)
 			w.b = append(w.b, prompt.nbt()...)
 		}
-	}))
+	})
 }
 
 // ---- time and weather ----
@@ -433,7 +433,7 @@ func (v *version) resourcePackPushPacket(id UUID, url, hash string, required boo
 // timePacket sets the world clock. 26.1.2 already replaced the old "time of day" field with a
 // map of clocks, so every supported version uses this form.
 func (v *version) timePacket(gameTime, timeOfDay int64, advance bool) []byte {
-	return packet(v.playID("minecraft:set_time"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:set_time"), func(w *writer) {
 		w.i64(gameTime)
 		w.varint(1) // one clock
 		w.varint(0) // minecraft:overworld
@@ -444,7 +444,7 @@ func (v *version) timePacket(gameTime, timeOfDay int64, advance bool) []byte {
 			rate = 1
 		}
 		w.f32(rate)
-	}))
+	})
 }
 
 // weatherPacket starts or stops rain. The client sets the rain level to 1 on "stop raining" and
@@ -458,10 +458,10 @@ func (v *version) weatherPacket(rain bool) []byte {
 		reason, level = 1, 1 // start raining
 	}
 	event := func(typ byte, value float32) []byte {
-		return packet(v.playID("minecraft:game_event"), body(func(w *writer) {
+		return buildPacket(v.playID("minecraft:game_event"), func(w *writer) {
 			w.u8(typ)
 			w.f32(value)
-		}))
+		})
 	}
 	return append(event(reason, 0), event(7, level)...)
 }
@@ -474,7 +474,7 @@ func (v *version) blockEntityDataPacket(x, y, z int, typ string, data []byte) []
 	if id < 0 {
 		return nil
 	}
-	return packet(v.playID("minecraft:block_entity_data"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:block_entity_data"), func(w *writer) {
 		w.position(x, y, z)
 		w.varint(id)
 		if data == nil {
@@ -482,7 +482,7 @@ func (v *version) blockEntityDataPacket(x, y, z int, typ string, data []byte) []
 		} else {
 			w.b = append(w.b, data...)
 		}
-	}))
+	})
 }
 
 // signBlockEntityType is the block entity type of the block at a sign's position.
@@ -565,12 +565,12 @@ func (w *World) writeChunkBlockEntities(b *writer, cx, cz int32, v *version) {
 
 // playerInfoDisplayNamePacket carries only the display name of one player.
 func (v *version) playerInfoDisplayNamePacket(p *Player) []byte {
-	return packet(v.playID("minecraft:player_info_update"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:player_info_update"), func(w *writer) {
 		w.u8(infoUpdateDisplayName)
 		w.varint(1)
 		w.uuid(p.uuid)
 		writeListName(w, p)
-	}))
+	})
 }
 
 // writeListName writes the optional display name of a player.

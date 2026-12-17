@@ -6,7 +6,7 @@ import "encoding/json"
 // with the ids and fields it uses, looked up by packet name (see packets_gen.go).
 
 func (v *version) playLoginPacket(eid int32, maxPlayers, viewDistance int, mode GameMode, online bool) []byte {
-	return packet(v.playID("minecraft:login"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:login"), func(w *writer) {
 		w.i32(eid)
 		w.bool(false) // hardcore
 		w.varint(3)   // world names
@@ -40,39 +40,39 @@ func (v *version) playLoginPacket(eid int32, maxPlayers, viewDistance int, mode 
 		w.varint(63)  // sea level
 		w.bool(online)
 		w.bool(false) // enforces secure chat
-	}))
+	})
 }
 
 func (v *version) spawnPositionPacket(l Location) []byte {
-	return packet(v.playID("minecraft:set_default_spawn_position"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:set_default_spawn_position"), func(w *writer) {
 		w.str("minecraft:overworld")
 		w.position(int(l.X), int(l.Y), int(l.Z))
 		w.f32(l.Yaw)
 		w.f32(l.Pitch)
-	}))
+	})
 }
 
 func (v *version) updateViewPositionPacket(cx, cz int32) []byte {
-	return packet(v.playID("minecraft:set_chunk_cache_center"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:set_chunk_cache_center"), func(w *writer) {
 		w.varint(cx)
 		w.varint(cz)
-	}))
+	})
 }
 
 func (v *version) unloadChunkPacket(cx, cz int32) []byte {
-	return packet(v.playID("minecraft:forget_level_chunk"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:forget_level_chunk"), func(w *writer) {
 		w.i32(cz)
 		w.i32(cx)
-	}))
+	})
 }
 
 // levelChunksLoadStartPacket tells the client that the chunks around it are on their way. The
 // client stays on the "Loading terrain" screen after a login or respawn until it gets this.
 func (v *version) levelChunksLoadStartPacket() []byte {
-	return packet(v.playID("minecraft:game_event"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:game_event"), func(w *writer) {
 		w.u8(13) // event: level chunks load start
 		w.f32(0)
-	}))
+	})
 }
 
 func (v *version) chunkBatchStartPacket() []byte {
@@ -80,26 +80,26 @@ func (v *version) chunkBatchStartPacket() []byte {
 }
 
 func (v *version) chunkBatchFinishedPacket(n int32) []byte {
-	return packet(v.playID("minecraft:chunk_batch_finished"), body(func(w *writer) { w.varint(n) }))
+	return buildPacket(v.playID("minecraft:chunk_batch_finished"), func(w *writer) { w.varint(n) })
 }
 
 func (v *version) healthPacket() []byte {
-	return packet(v.playID("minecraft:set_health"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:set_health"), func(w *writer) {
 		w.f32(20)
 		w.varint(20)
 		w.f32(5)
-	}))
+	})
 }
 
 func (v *version) gameModeChangePacket(m GameMode) []byte {
-	return packet(v.playID("minecraft:game_event"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:game_event"), func(w *writer) {
 		w.u8(3) // event: change game mode
 		w.f32(float32(m))
-	}))
+	})
 }
 
 func (v *version) positionPacket(teleportID int32, l Location) []byte {
-	return packet(v.playID("minecraft:player_position"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:player_position"), func(w *writer) {
 		w.varint(teleportID)
 		w.f64(l.X)
 		w.f64(l.Y)
@@ -110,11 +110,11 @@ func (v *version) positionPacket(teleportID int32, l Location) []byte {
 		w.f32(l.Yaw)
 		w.f32(l.Pitch)
 		w.i32(0) // flags: all absolute
-	}))
+	})
 }
 
 func (v *version) keepAlivePacket(id int64) []byte {
-	return packet(v.playID("minecraft:keep_alive"), body(func(w *writer) { w.i64(id) }))
+	return buildPacket(v.playID("minecraft:keep_alive"), func(w *writer) { w.i64(id) })
 }
 
 func (v *version) disconnectPacket(reason Component) []byte {
@@ -126,14 +126,28 @@ func (v *version) systemChatPacket(msg Component, actionBar bool) []byte {
 }
 
 func (v *version) blockChangePacket(x, y, z int, state BlockState) []byte {
-	return packet(v.playID("minecraft:block_update"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:block_update"), func(w *writer) {
 		w.position(x, y, z)
 		w.varint(int32(v.block(state)))
-	}))
+	})
+}
+
+// sectionBlocksPacket is Section Blocks Update: the section position as a long (x and z 22
+// bits, y 20 bits), the count, then per block a varlong of state << 12 | x << 8 | z << 4 | y.
+// Its layout is the same in 26.2, 26.3 and 26.4.
+func (v *version) sectionBlocksPacket(k sectionKey, ps []blockPos, states []BlockState) []byte {
+	return buildPacket(v.playID("minecraft:section_blocks_update"), func(w *writer) {
+		w.i64(int64(uint64(uint32(k.x))&0x3fffff<<42 | uint64(uint32(k.z))&0x3fffff<<20 | uint64(uint32(k.y))&0xfffff))
+		w.varint(int32(len(ps)))
+		for i, p := range ps {
+			rel := int64((p.x&15)<<8 | (p.z&15)<<4 | p.y&15)
+			w.varlong(int64(v.block(states[i]))<<12 | rel)
+		}
+	})
 }
 
 func (v *version) ackDigPacket(seq int32) []byte {
-	return packet(v.playID("minecraft:block_changed_ack"), body(func(w *writer) { w.varint(seq) }))
+	return buildPacket(v.playID("minecraft:block_changed_ack"), func(w *writer) { w.varint(seq) })
 }
 
 const (
@@ -156,7 +170,7 @@ func (v *version) playerInfoPacket(ps []*Player) []byte {
 	if named {
 		actions |= infoUpdateDisplayName
 	}
-	return packet(v.playID("minecraft:player_info_update"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:player_info_update"), func(w *writer) {
 		w.u8(actions)
 		w.varint(int32(len(ps)))
 		for _, p := range ps {
@@ -170,38 +184,38 @@ func (v *version) playerInfoPacket(ps []*Player) []byte {
 				writeListName(w, p)
 			}
 		}
-	}))
+	})
 }
 
 func (v *version) playerInfoGameModePacket(p *Player) []byte {
-	return packet(v.playID("minecraft:player_info_update"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:player_info_update"), func(w *writer) {
 		w.u8(infoUpdateGameMode)
 		w.varint(1)
 		w.uuid(p.uuid)
 		w.varint(int32(p.mode))
-	}))
+	})
 }
 
 func (v *version) playerInfoLatencyPacket(ps []*Player) []byte {
-	return packet(v.playID("minecraft:player_info_update"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:player_info_update"), func(w *writer) {
 		w.u8(infoUpdateLatency)
 		w.varint(int32(len(ps)))
 		for _, p := range ps {
 			w.uuid(p.uuid)
 			w.varint(p.ping)
 		}
-	}))
+	})
 }
 
 func (v *version) playerRemovePacket(u UUID) []byte {
-	return packet(v.playID("minecraft:player_info_remove"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:player_info_remove"), func(w *writer) {
 		w.varint(1)
 		w.uuid(u)
-	}))
+	})
 }
 
 func (v *version) spawnEntityPacket(p *Player) []byte {
-	return packet(v.playID("minecraft:add_entity"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:add_entity"), func(w *writer) {
 		w.varint(p.eid)
 		w.uuid(p.uuid)
 		w.varint(v.playerType)
@@ -213,20 +227,20 @@ func (v *version) spawnEntityPacket(p *Player) []byte {
 		w.i8(angle8(p.yaw))
 		w.i8(angle8(p.yaw))
 		w.varint(0) // object data
-	}))
+	})
 }
 
 func (v *version) entityDestroyPacket(eids ...int32) []byte {
-	return packet(v.playID("minecraft:remove_entities"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:remove_entities"), func(w *writer) {
 		w.varint(int32(len(eids)))
 		for _, e := range eids {
 			w.varint(e)
 		}
-	}))
+	})
 }
 
 func (v *version) relMovePacket(p *Player, dx, dy, dz int16) []byte {
-	return packet(v.playID("minecraft:move_entity_pos"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:move_entity_pos"), func(w *writer) {
 		w.varint(p.eid)
 		if v.protocol >= 777 {
 			props := int32(0) // on ground false, no steps
@@ -240,11 +254,29 @@ func (v *version) relMovePacket(p *Player, dx, dy, dz int16) []byte {
 			w.i16(dz)
 			w.bool(false) // on ground
 		}
-	}))
+	})
+}
+
+// relMoveRotPacket is Move Entity Position and Rotation for a player.
+func (v *version) relMoveRotPacket(p *Player, dx, dy, dz int16) []byte {
+	return buildPacket(v.playID("minecraft:move_entity_pos_rot"), func(w *writer) {
+		w.varint(p.eid)
+		if v.protocol >= 777 {
+			w.varint(0) // on ground false, no steps
+		}
+		w.i16(dx)
+		w.i16(dy)
+		w.i16(dz)
+		w.i8(angle8(p.yaw))
+		w.i8(angle8(p.pitch))
+		if v.protocol < 777 {
+			w.bool(false) // on ground
+		}
+	})
 }
 
 func (v *version) entityLookPacket(p *Player) []byte {
-	return packet(v.playID("minecraft:move_entity_rot"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:move_entity_rot"), func(w *writer) {
 		w.varint(p.eid)
 		if v.protocol >= 777 {
 			w.bool(false) // on ground
@@ -255,14 +287,14 @@ func (v *version) entityLookPacket(p *Player) []byte {
 			w.i8(angle8(p.pitch))
 			w.bool(false) // on ground
 		}
-	}))
+	})
 }
 
 func (v *version) headRotationPacket(p *Player) []byte {
-	return packet(v.playID("minecraft:rotate_head"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:rotate_head"), func(w *writer) {
 		w.varint(p.eid)
 		w.i8(angle8(p.yaw))
-	}))
+	})
 }
 
 // Sync the observer's relative movement base as well as the rendered position.
@@ -273,7 +305,7 @@ func (v *version) playerPositionSyncPacket(p *Player) []byte {
 // positionSyncPacket is Entity Position Sync: unlike Teleport Entity, it also moves the base
 // the observer adds the next relative movements to.
 func (v *version) positionSyncPacket(eid int32, x, y, z float64, yaw, pitch float32) []byte {
-	return packet(v.playID("minecraft:entity_position_sync"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:entity_position_sync"), func(w *writer) {
 		w.varint(eid)
 		if v.protocol >= 777 {
 			w.varint(0) // linear PositionPath
@@ -292,7 +324,7 @@ func (v *version) positionSyncPacket(eid int32, x, y, z float64, yaw, pitch floa
 			w.f32(yaw) // head rotation
 		}
 		w.bool(false) // on ground
-	}))
+	})
 }
 
 // declareCommandsPacket sends the command tree: each name takes an optional greedy string,
@@ -308,7 +340,7 @@ func (v *version) declareCommandsPacket(names []string) []byte {
 	if v.protocol >= 778 {
 		parser = 20 // minecraft:greedy_string
 	}
-	return packet(v.playID("minecraft:commands"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:commands"), func(w *writer) {
 		w.varint(int32(1 + 2*len(names)))
 		w.u8(nodeRoot)
 		w.varint(int32(len(names)))
@@ -330,25 +362,25 @@ func (v *version) declareCommandsPacket(names []string) []byte {
 			}
 		}
 		w.varint(0) // root index
-	}))
+	})
 }
 
 // ---- configuration ----
 
 func (v *version) knownPacksRequest() []byte {
-	return packet(v.configID("minecraft:select_known_packs"), body(func(w *writer) {
+	return buildPacket(v.configID("minecraft:select_known_packs"), func(w *writer) {
 		w.varint(1)
 		w.str("minecraft")
 		w.str("core")
 		w.str(v.name)
-	}))
+	})
 }
 
 func (v *version) featureFlagsPacket() []byte {
-	return packet(v.configID("minecraft:update_enabled_features"), body(func(w *writer) {
+	return buildPacket(v.configID("minecraft:update_enabled_features"), func(w *writer) {
 		w.varint(1)
 		w.str("minecraft:vanilla")
-	}))
+	})
 }
 
 func (v *version) finishConfigurationPacket() []byte {
@@ -359,11 +391,11 @@ func (v *version) finishConfigurationPacket() []byte {
 
 func (v *version) loginDisconnect(reason Component) []byte {
 	j, _ := json.Marshal(reason)
-	return packet(v.loginID("minecraft:login_disconnect"), body(func(w *writer) { w.str(string(j)) }))
+	return buildPacket(v.loginID("minecraft:login_disconnect"), func(w *writer) { w.str(string(j)) })
 }
 
 func (v *version) loginSuccessPacket(prof *profile, options byte) []byte {
-	return packet(v.loginID("minecraft:login_finished"), body(func(w *writer) {
+	return buildPacket(v.loginID("minecraft:login_finished"), func(w *writer) {
 		w.uuid(prof.uuid)
 		w.str(prof.name)
 		writeProperties(w, prof.props)
@@ -371,7 +403,7 @@ func (v *version) loginSuccessPacket(prof *profile, options byte) []byte {
 		if v.protocol >= 778 {
 			w.u8(options)
 		}
-	}))
+	})
 }
 
 // writeProperties writes GameProfile properties (such as the skin).

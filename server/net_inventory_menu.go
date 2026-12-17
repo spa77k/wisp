@@ -181,15 +181,15 @@ func (p *Player) sendCursor() {
 // ---- packets ----
 
 func (v *version) openScreenPacket(windowID int, kind int32, title Component) []byte {
-	return packet(v.playID("minecraft:open_screen"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:open_screen"), func(w *writer) {
 		w.varint(int32(windowID))
 		w.varint(kind)
 		w.b = append(w.b, title.nbt()...)
-	}))
+	})
 }
 
 func (v *version) containerContentPacket(windowID, state int32, slots []ItemStack, carried ItemStack) []byte {
-	return packet(v.playID("minecraft:container_set_content"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:container_set_content"), func(w *writer) {
 		w.varint(windowID)
 		w.varint(state)
 		w.varint(int32(len(slots)))
@@ -197,44 +197,44 @@ func (v *version) containerContentPacket(windowID, state int32, slots []ItemStac
 			v.writeItem(w, s)
 		}
 		v.writeItem(w, carried)
-	}))
+	})
 }
 
 func (v *version) containerSetSlotPacket(windowID, state int32, slot int, s ItemStack) []byte {
-	return packet(v.playID("minecraft:container_set_slot"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:container_set_slot"), func(w *writer) {
 		w.varint(windowID)
 		w.varint(state)
 		w.i16(int16(slot))
 		v.writeItem(w, s)
-	}))
+	})
 }
 
 func (v *version) containerClosePacket(windowID int) []byte {
-	return packet(v.playID("minecraft:container_close"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:container_close"), func(w *writer) {
 		w.varint(int32(windowID))
-	}))
+	})
 }
 
 func (v *version) setCursorItemPacket(s ItemStack) []byte {
-	return packet(v.playID("minecraft:set_cursor_item"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:set_cursor_item"), func(w *writer) {
 		v.writeItem(w, s)
-	}))
+	})
 }
 
 func (v *version) setHeldSlotPacket(slot int) []byte {
-	return packet(v.playID("minecraft:set_held_slot"), body(func(w *writer) { w.u8(byte(slot)) }))
+	return buildPacket(v.playID("minecraft:set_held_slot"), func(w *writer) { w.u8(byte(slot)) })
 }
 
 func (v *version) cooldownPacket(group string, ticks int) []byte {
-	return packet(v.playID("minecraft:cooldown"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:cooldown"), func(w *writer) {
 		w.str(group)
 		w.varint(int32(ticks))
-	}))
+	})
 }
 
 // equipmentPacketAll is the Set Equipment packet for all six equipment slots.
 func (v *version) equipmentPacketAll(eid int32, slots [6]ItemStack) []byte {
-	return packet(v.playID("minecraft:set_equipment"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:set_equipment"), func(w *writer) {
 		w.varint(eid)
 		for i, s := range slots {
 			b := byte(i)
@@ -244,7 +244,7 @@ func (v *version) equipmentPacketAll(eid int32, slots [6]ItemStack) []byte {
 			w.u8(b)
 			v.writeItem(w, s)
 		}
-	}))
+	})
 }
 
 func nativeMenuSlots(screen string) int {

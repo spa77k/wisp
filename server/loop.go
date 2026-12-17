@@ -197,6 +197,7 @@ func (s *Server) join(p *Player) {
 	spawn := s.world.spawn
 	p.x, p.y, p.z, p.yaw, p.pitch = spawn.X, spawn.Y, spawn.Z, spawn.Yaw, spawn.Pitch
 	p.lastX, p.lastY, p.lastZ = p.x, p.y, p.z
+	p.rotSent = false
 	p.tid = 1
 	p.pendingTeleport = true
 	p.op = s.access.isOp(p.uuid, p.name)
@@ -220,6 +221,7 @@ func (s *Server) join(p *Player) {
 		c.send(v.playerInfoPacket(existing))
 		for _, other := range existing {
 			if p.seesBody(other) {
+				other.rotSent = false
 				c.send(v.spawnEntityPacket(other))
 				c.send(v.playerMetaPacket(other))
 			}
@@ -267,6 +269,7 @@ func (s *Server) removePlayer(p *Player, reason Component) {
 		delete(b.players, p)
 	}
 	delete(s.players, p.eid)
+	s.forgetPlayer(p)
 	s.online.Store(int32(len(s.players)))
 	s.broadcastPacket(func(v *version) []byte { return v.playerRemovePacket(p.uuid) }, nil, nil)
 	s.broadcastPacket(func(v *version) []byte { return v.entityDestroyPacket(p.eid) }, nil, nil)
@@ -328,22 +331,47 @@ const (
 	maxVertical   = 2.0e7
 )
 
+// broadcastMove shows the others how a player moved: a move that rounds to no difference
+// and a rotation whose angle bytes did not change are not sent, and a move with a rotation
+// goes in one packet.
 func (s *Server) broadcastMove(p *Player, moved, rotated bool) {
+	var dx, dy, dz int16
+	posChanged := false
 	if moved {
-		dx := math.Round((p.x - p.lastX) * 4096)
-		dy := math.Round((p.y - p.lastY) * 4096)
-		dz := math.Round((p.z - p.lastZ) * 4096)
-		if math.Abs(dx) > 32767 || math.Abs(dy) > 32767 || math.Abs(dz) > 32767 {
+		fx := math.Round((p.x - p.lastX) * 4096)
+		fy := math.Round((p.y - p.lastY) * 4096)
+		fz := math.Round((p.z - p.lastZ) * 4096)
+		switch {
+		case math.Abs(fx) > 32767 || math.Abs(fy) > 32767 || math.Abs(fz) > 32767:
 			s.broadcastPacket(func(v *version) []byte { return v.playerPositionSyncPacket(p) }, p, nil)
-		} else {
-			dx, dy, dz := int16(dx), int16(dy), int16(dz)
-			s.broadcastPacket(func(v *version) []byte { return v.relMovePacket(p, dx, dy, dz) }, p, nil)
+			p.lastX, p.lastY, p.lastZ = p.x, p.y, p.z
+			p.rotSent = false // the head is not synced: send the rotation again
+		case fx != 0 || fy != 0 || fz != 0:
+			dx, dy, dz = int16(fx), int16(fy), int16(fz)
+			posChanged = true
+			p.lastX, p.lastY, p.lastZ = p.x, p.y, p.z
 		}
-		p.lastX, p.lastY, p.lastZ = p.x, p.y, p.z
+		// a move that rounds to nothing is kept in the difference to the next one
 	}
+	var rotChanged, headChanged bool
+	yaw, pitch := angle8(p.yaw), angle8(p.pitch)
 	if rotated {
+		headChanged = !p.rotSent || yaw != p.sentYaw
+		rotChanged = headChanged || pitch != p.sentPitch
+	}
+	switch {
+	case posChanged && rotChanged:
+		s.broadcastPacket(func(v *version) []byte { return v.relMoveRotPacket(p, dx, dy, dz) }, p, nil)
+	case posChanged:
+		s.broadcastPacket(func(v *version) []byte { return v.relMovePacket(p, dx, dy, dz) }, p, nil)
+	case rotChanged:
 		s.broadcastPacket(func(v *version) []byte { return v.entityLookPacket(p) }, p, nil)
+	}
+	if headChanged {
 		s.broadcastPacket(func(v *version) []byte { return v.headRotationPacket(p) }, p, nil)
+	}
+	if rotChanged {
+		p.rotSent, p.sentYaw, p.sentPitch = true, yaw, pitch
 	}
 }
 

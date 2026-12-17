@@ -243,26 +243,40 @@ func (e *Entity) PlayHurt(source *Player) {
 	}
 }
 
-// SetInvisible hides the entity's body (the name tag still shows).
-func (e *Entity) SetInvisible(v bool) { e.invisible = v; e.sendMeta() }
-
-// SetGlowing outlines the entity.
-func (e *Entity) SetGlowing(v bool) { e.glowing = v; e.sendMeta() }
-
-// SetGravity turns falling on or off. Turning it on gives the entity physics.
-func (e *Entity) SetGravity(v bool) {
-	e.noGravity = !v
-	if v {
-		e.physics = true
+// setFlag sets a metadata flag and sends the metadata when it changed.
+func (e *Entity) setFlag(f *bool, v bool) {
+	if *f == v {
+		return
 	}
+	*f = v
 	e.sendMeta()
 }
 
+// SetInvisible hides the entity's body (the name tag still shows).
+func (e *Entity) SetInvisible(v bool) { e.setFlag(&e.invisible, v) }
+
+// SetGlowing outlines the entity.
+func (e *Entity) SetGlowing(v bool) { e.setFlag(&e.glowing, v) }
+
+// SetGravity turns falling on or off. Turning it on gives the entity physics.
+func (e *Entity) SetGravity(v bool) {
+	if v {
+		e.physics = true
+	}
+	e.setFlag(&e.noGravity, !v)
+}
+
 // SetSilent mutes the entity.
-func (e *Entity) SetSilent(v bool) { e.silent = v; e.sendMeta() }
+func (e *Entity) SetSilent(v bool) { e.setFlag(&e.silent, v) }
 
 // SetArmorStand sets the armor stand flags.
-func (e *Entity) SetArmorStand(small, marker bool) { e.small, e.marker = small, marker; e.sendMeta() }
+func (e *Entity) SetArmorStand(small, marker bool) {
+	if e.small == small && e.marker == marker {
+		return
+	}
+	e.small, e.marker = small, marker
+	e.sendMeta()
+}
 
 // SetArmorStandParts shows an armor stand's arms and hides its base plate.
 func (e *Entity) SetArmorStandParts(arms, basePlate bool) {

@@ -148,13 +148,13 @@ func TestDerivedCount(t *testing.T) {
 	s := newTestServer(t, Config{})
 	w := s.world
 	w.Fill(0, 64, 0, 15, 64, 15, MustBlock("oak_fence"))
-	sec := w.chunks[chunkPos{0, 0}].sections[8]
-	if sec.derived != 256 {
-		t.Fatalf("derived = %d after filling 256 fences", sec.derived)
+	c := w.chunks[chunkPos{0, 0}]
+	if c.derived[8] != 256 {
+		t.Fatalf("derived = %d after filling 256 fences", c.derived[8])
 	}
 	w.Fill(0, 64, 0, 15, 64, 15, MustBlock("stone"))
-	if sec.derived != 0 {
-		t.Fatalf("derived = %d after replacing them", sec.derived)
+	if c.derived[8] != 0 {
+		t.Fatalf("derived = %d after replacing them", c.derived[8])
 	}
 }
 

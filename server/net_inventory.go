@@ -136,9 +136,9 @@ func (v *version) writeItem(w *writer, s ItemStack) {
 // equipmentPacket is the Set Equipment packet showing s in an equipment slot of entity eid
 // (slot: 0 main hand, 1 off hand, 2 feet, 3 legs, 4 chest, 5 head, as in vanilla).
 func (v *version) equipmentPacket(eid int32, slot int, s ItemStack) []byte {
-	return packet(v.playID("minecraft:set_equipment"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:set_equipment"), func(w *writer) {
 		w.varint(eid)
 		w.i8(int8(slot))
 		v.writeItem(w, s)
-	}))
+	})
 }

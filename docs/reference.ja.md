@@ -122,7 +122,7 @@ func init() {
 }
 ```
 
-ランチャーは `wisp.json` の設定を `server.Settings` として渡し、モジュールを作る前に不明なキーや型の違う値を拒否します。`server/module.go` と `server/events.go` のハンドラのほかに、`BlockChangeHandler`（どのブロック変更の後にも呼ばれる `OnBlockChange`）、`BlockTickHandler`（`World.ScheduleBlockTick` で予約したティックの `OnBlockTick`）、`WorldRestoreHandler`（`World.Restore` の後の `OnWorldRestore`）、`SaveHandler`（`/save-all` から呼ばれる `OnSave`）を実装できます。`World.SetBlock` と `World.Fill` は、バニラと同じく隣のブロックから決まる性質（柵・板ガラス・鉄格子・塀のつながり、フェンスゲートが塀に収まっているか、階段の形、草ブロック・ポドゾル・菌糸の雪）を、置いたブロックに付け、隣のブロックでも付け直します。柵の列はどの順に置いてもつながり、これらの性質に渡した値は使いません。`World.Snapshot` と `World.Restore` はブロック・看板・スポーン地点・時刻を `server.WorldSnapshot` として出し入れします。`Server.TickCount` は現在のティック番号、`Server.AutoSave` は `/save-on` が有効かどうかを返します。どれもゲームループ上で動くので、ブロック変更ハンドラでは同じブロックを同期的に変えず、ブロックティックを予約します。
+ランチャーは `wisp.json` の設定を `server.Settings` として渡し、モジュールを作る前に不明なキーや型の違う値を拒否します。`server/module.go` と `server/events.go` のハンドラのほかに、`BlockChangeHandler`（どのブロック変更の後にも呼ばれる `OnBlockChange`）、`BlockTickHandler`（`World.ScheduleBlockTick` で予約したティックの `OnBlockTick`）、`WorldRestoreHandler`（`World.Restore` の後の `OnWorldRestore`）、`SaveHandler`（`/save-all` から呼ばれる `OnSave`）を実装できます。`World.SetBlock` と `World.Fill` は、バニラと同じく隣のブロックから決まる性質（柵・板ガラス・鉄格子・塀のつながり、フェンスゲートが塀に収まっているか、階段の形、草ブロック・ポドゾル・菌糸の雪）を、置いたブロックに付け、隣のブロックでも付け直します。柵の列はどの順に置いてもつながり、これらの性質に渡した値は使いません。`World.SetBlocks` は `server.BlockChange` の並びを受け取り、`SetBlock` と同じ順で変えたうえで、変わった 16×16×16 のセクションごとに1つのパケットで送ります。`World.SectionHasBlocks` は、その位置を含むセクションに空気以外のブロックがあるかを返すので、範囲を片付けるモジュールは空のセクションを飛ばせます。`World.Snapshot` と `World.Restore` はブロック・看板・スポーン地点・時刻を `server.WorldSnapshot` として出し入れします。`Server.TickCount` は現在のティック番号、`Server.AutoSave` は `/save-on` が有効かどうかを返します。どれもゲームループ上で動くので、ブロック変更ハンドラでは同じブロックを同期的に変えず、ブロックティックを予約します。
 
 ## 開発
 

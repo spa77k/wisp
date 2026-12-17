@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"strings"
 )
 
@@ -68,6 +69,17 @@ func sameComponent(a, b Component) bool {
 	if len(a) == 0 || len(b) == 0 {
 		return len(a) == 0 && len(b) == 0
 	}
+	if reflect.ValueOf(a).UnsafePointer() == reflect.ValueOf(b).UnsafePointer() {
+		return true // the same map
+	}
+	// plain text, the usual case, needs no encoding
+	if len(a) == 1 && len(b) == 1 {
+		ta, okA := a["text"].(string)
+		tb, okB := b["text"].(string)
+		if okA && okB {
+			return ta == tb
+		}
+	}
 	ja, err := json.Marshal(a)
 	if err != nil {
 		return false
@@ -77,6 +89,24 @@ func sameComponent(a, b Component) bool {
 		return false
 	}
 	return bytes.Equal(ja, jb)
+}
+
+// componentKey returns a string that is the same for components that look the same to a
+// client, taken now: a later change to the component's map does not change it.
+func componentKey(c Component) string {
+	if len(c) == 0 {
+		return ""
+	}
+	if len(c) == 1 {
+		if t, ok := c["text"].(string); ok {
+			return "t" + t
+		}
+	}
+	j, err := json.Marshal(c)
+	if err != nil {
+		return "!" // never equal to a key that encoded
+	}
+	return "j" + string(j)
 }
 
 // sendSidebar creates the sidebar or sends only the lines that changed from old.

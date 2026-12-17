@@ -146,7 +146,7 @@ func (v *version) spawnEntityKindPacket(e *Entity) []byte {
 	if t < 0 {
 		return nil
 	}
-	return packet(v.playID("minecraft:add_entity"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:add_entity"), func(w *writer) {
 		w.varint(e.eid)
 		w.uuid(e.uuid)
 		w.varint(t)
@@ -162,7 +162,7 @@ func (v *version) spawnEntityKindPacket(e *Entity) []byte {
 		} else {
 			w.varint(0)
 		}
-	}))
+	})
 }
 
 // lpVec writes a position or velocity in the packed low precision form 26.x uses for velocity
@@ -365,15 +365,45 @@ func (e *Entity) writeDisplayScale(v *version, w *writer, n *int) {
 	*n++
 }
 
+// perVersion builds a packet at most once per version, for sending one packet to many
+// players. A nil packet is not sent.
+type perVersion struct {
+	built [3][]byte
+	done  [3]bool
+}
+
+func (pv *perVersion) get(v *version, build func(v *version) []byte) []byte {
+	i := v.packetIndex
+	if !pv.done[i] {
+		pv.built[i], pv.done[i] = build(v), true
+	}
+	return pv.built[i]
+}
+
+// sendToSeen sends a packet, built once per version, to every player that has the entity.
+func (e *Entity) sendToSeen(build func(v *version) []byte) {
+	var pv perVersion
+	for id := range e.seen {
+		if p := e.s.players[id]; p != nil {
+			if pkt := pv.get(p.ver, build); pkt != nil {
+				p.conn.send(pkt)
+			}
+		}
+	}
+}
+
 // sendMeta sends the entity's current metadata to every player that has it.
 func (e *Entity) sendMeta() {
+	var pv perVersion
 	for id := range e.seen {
 		p := e.s.players[id]
 		if p == nil {
 			delete(e.seen, id)
 			continue
 		}
-		e.sendMetaTo(p)
+		if pkt := pv.get(p.ver, e.metaPacket); pkt != nil {
+			p.conn.send(pkt)
+		}
 	}
 }
 
@@ -388,16 +418,19 @@ func (e *Entity) sendMetaTo(p *Player) {
 // Teleport Entity leaves at the old position.
 func (e *Entity) sendTeleport() {
 	e.lastX, e.lastY, e.lastZ = e.x, e.y, e.z
+	var tp, sync perVersion
 	for id := range e.seen {
 		if p := e.s.players[id]; p != nil {
-			p.conn.send(p.ver.entityTeleportKindPacket(e))
-			p.conn.send(p.ver.positionSyncPacket(e.eid, e.x, e.y, e.z, e.yaw, e.pitch))
+			p.conn.send(tp.get(p.ver, func(v *version) []byte { return v.entityTeleportKindPacket(e) }))
+			p.conn.send(sync.get(p.ver, func(v *version) []byte {
+				return v.positionSyncPacket(e.eid, e.x, e.y, e.z, e.yaw, e.pitch)
+			}))
 		}
 	}
 }
 
 func (v *version) entityTeleportKindPacket(e *Entity) []byte {
-	return packet(v.playID("minecraft:teleport_entity"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:teleport_entity"), func(w *writer) {
 		w.varint(e.eid)
 		w.f64(e.x)
 		w.f64(e.y)
@@ -409,23 +442,21 @@ func (v *version) entityTeleportKindPacket(e *Entity) []byte {
 		w.f32(e.pitch)
 		w.i32(0)      // flags: all absolute
 		w.bool(false) // on ground
-	}))
+	})
 }
 
 // sendVelocity sends Set Entity Motion.
 func (e *Entity) sendVelocity() {
-	for id := range e.seen {
-		if p := e.s.players[id]; p != nil {
-			p.conn.send(p.ver.entityVelocityPacket(e))
-		}
-	}
+	e.sendToSeen(e.entityVelocityPacketFor)
 }
 
+func (e *Entity) entityVelocityPacketFor(v *version) []byte { return v.entityVelocityPacket(e) }
+
 func (v *version) entityVelocityPacket(e *Entity) []byte {
-	return packet(v.playID("minecraft:set_entity_motion"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:set_entity_motion"), func(w *writer) {
 		w.varint(e.eid)
 		w.lpVec(e.vx, e.vy, e.vz)
-	}))
+	})
 }
 
 // sendMoved sends how far the entity moved since the last packet: a relative move, or a
@@ -439,13 +470,9 @@ func (e *Entity) sendMoved(rot bool) {
 		return
 	}
 	e.lastX, e.lastY, e.lastZ = e.x, e.y, e.z
-	for id := range e.seen {
-		p := e.s.players[id]
-		if p == nil {
-			continue
-		}
-		p.conn.send(p.ver.entityMovePacket(e, int16(dx), int16(dy), int16(dz), rot))
-	}
+	e.sendToSeen(func(v *version) []byte {
+		return v.entityMovePacket(e, int16(dx), int16(dy), int16(dz), rot)
+	})
 }
 
 // entityMovePacket is Move Entity (with rotation for projectiles).
@@ -454,7 +481,7 @@ func (v *version) entityMovePacket(e *Entity, dx, dy, dz int16, rot bool) []byte
 	if rot {
 		name = "minecraft:move_entity_pos_rot"
 	}
-	return packet(v.playID(name), body(func(w *writer) {
+	return buildPacket(v.playID(name), func(w *writer) {
 		w.varint(e.eid)
 		if v.protocol >= 777 {
 			w.varint(0) // on ground false, no movement steps
@@ -469,7 +496,7 @@ func (v *version) entityMovePacket(e *Entity, dx, dy, dz int16, rot bool) []byte
 		if v.protocol < 777 {
 			w.bool(false) // on ground
 		}
-	}))
+	})
 }
 
 // sendEquipment shows an item in an equipment slot of the entity.
@@ -483,13 +510,7 @@ func (e *Entity) sendEquipment(slot int, s ItemStack) {
 		e.equipment = map[int]ItemStack{}
 	}
 	e.equipment[eq] = s
-	for id := range e.seen {
-		if p := e.s.players[id]; p != nil {
-			if pkt := p.ver.equipmentPacket(e.eid, eq, s); pkt != nil {
-				p.conn.send(pkt)
-			}
-		}
-	}
+	e.sendToSeen(func(v *version) []byte { return v.equipmentPacket(e.eid, eq, s) })
 }
 
 // equipmentSlot converts an inventory slot to the protocol's equipment slot
@@ -522,21 +543,15 @@ func (e *Entity) sendCollect(p *Player) {
 		count = 1
 	}
 	item, who := e.eid, p.eid
-	for id := range e.seen {
-		q := e.s.players[id]
-		if q == nil {
-			continue
-		}
-		q.conn.send(q.ver.takeItemPacket(item, who, int32(count)))
-	}
+	e.sendToSeen(func(v *version) []byte { return v.takeItemPacket(item, who, int32(count)) })
 }
 
 func (v *version) takeItemPacket(item, collector, count int32) []byte {
-	return packet(v.playID("minecraft:take_item_entity"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:take_item_entity"), func(w *writer) {
 		w.varint(item)
 		w.varint(collector)
 		w.varint(count)
-	}))
+	})
 }
 
 // fireworkData makes the entity a firework that explodes after lifetime ticks, with the given
@@ -650,6 +665,7 @@ func (p *Player) sendHidePlayer(other *Player) {
 // sendShowPlayer puts another player's body back, with their metadata.
 func (p *Player) sendShowPlayer(other *Player) {
 	if p.online {
+		other.rotSent = false
 		p.conn.send(p.ver.spawnEntityPacket(other))
 		p.conn.send(p.ver.playerMetaPacket(other))
 		p.conn.send(p.ver.equipmentPacketAll(other.eid, other.equipment()))
@@ -666,16 +682,16 @@ func (p *Player) sendBlockChange(x, y, z int, b BlockState) {
 // sendCamera makes the player look through another entity's eyes (Set Camera).
 func (p *Player) sendCamera(eid int32) {
 	if p.online {
-		p.conn.send(packet(p.ver.playID("minecraft:set_camera"), body(func(w *writer) { w.varint(eid) })))
+		p.conn.send(buildPacket(p.ver.playID("minecraft:set_camera"), func(w *writer) { w.varint(eid) }))
 	}
 }
 
 // entityEventPacket is Entity Event (used for exploding fireworks).
 func (v *version) entityEventPacket(eid int32, status byte) []byte {
-	return packet(v.playID("minecraft:entity_event"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:entity_event"), func(w *writer) {
 		w.i32(eid)
 		w.u8(status)
-	}))
+	})
 }
 
 // sendExplosion shows an explosion to the player and pushes them by v (blocks per tick).
@@ -688,10 +704,10 @@ func (p *Player) sendExplosion(x, y, z float64, r float32, v [3]float64) {
 	p.conn.send(pkt)
 	if pushed && p.ver.protocol >= 778 {
 		// 26.4 moved the player knockback out of the explosion packet
-		p.conn.send(packet(p.ver.playID("minecraft:add_entity_motion"), body(func(w *writer) {
+		p.conn.send(buildPacket(p.ver.playID("minecraft:add_entity_motion"), func(w *writer) {
 			w.varint(p.eid)
 			w.lpVec(v[0], v[1], v[2])
-		})))
+		}))
 	}
 }
 
@@ -700,7 +716,7 @@ func (p *Player) sendExplosion(x, y, z float64, r float32, v [3]float64) {
 func (v *version) explosionPacket(x, y, z float64, r float32, pushed bool, knock [3]float64) []byte {
 	particle := v.id("particle_type", "explosion")
 	sound := v.id("sound_event", "entity.generic.explode")
-	return packet(v.playID("minecraft:explode"), body(func(w *writer) {
+	return buildPacket(v.playID("minecraft:explode"), func(w *writer) {
 		w.f64(x)
 		w.f64(y)
 		w.f64(z)
@@ -730,7 +746,7 @@ func (v *version) explosionPacket(x, y, z float64, r float32, pushed bool, knock
 		if v.protocol == 777 {
 			w.bool(true) // play the explosion sound
 		}
-	}))
+	})
 }
 
 // livingFlags is the LivingEntity flags byte: using an item (0x01), with the off hand (0x02).
