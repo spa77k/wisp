@@ -11,6 +11,8 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"compress/zlib"
 	"encoding/binary"
 	"encoding/json"
 	"flag"
@@ -20,6 +22,14 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+)
+
+const (
+	// maxPacket bounds a packet's length, compressed or not, so a corrupt length cannot
+	// allocate without limit.
+	maxPacket = 32 << 20
+	// ioTimeout bounds each read and write during login and configuration.
+	ioTimeout = 30 * time.Second
 )
 
 func main() {
@@ -34,30 +44,47 @@ func main() {
 	playerName := flag.String("name", "Capture", "player name")
 	flag.Parse()
 
-	c, err := net.DialTimeout("tcp", *addr, 5*time.Second)
+	nc, err := net.DialTimeout("tcp", *addr, 5*time.Second)
 	if err != nil {
 		fail(err)
 	}
-	defer c.Close()
-	br := bufio.NewReaderSize(c, 1<<16)
+	defer nc.Close()
+	c := &conn{c: nc, br: bufio.NewReaderSize(nc, 1<<16), threshold: -1}
 
 	// handshake, login start
-	send(c, 0x00, func(w *buf) {
+	c.send(0x00, func(w *buf) {
 		w.varint(int32(*protocol))
 		w.str(*addr)
 		w.u16(25565)
 		w.varint(2)
 	})
-	send(c, 0x00, func(w *buf) {
+	c.send(0x00, func(w *buf) {
 		w.str(*playerName)
 		w.uuid([16]byte{})
 	})
 
-	// login success, then acknowledged
-	if id, _ := readPacket(br); id != 0x02 {
-		fail(fmt.Errorf("expected login success, got 0x%02x", id))
+	// login success (after an optional set compression), then acknowledged
+login:
+	for {
+		id, data := c.readPacket()
+		switch id {
+		case 0x00: // login disconnect
+			fail(fmt.Errorf("disconnected during login: %s", (&buf{b: data}).strRead()))
+		case 0x01: // encryption request
+			fail(fmt.Errorf("server requires encryption; set online-mode=false on the vanilla server"))
+		case 0x02:
+			break login
+		case 0x03: // set compression
+			r := &buf{b: data}
+			c.threshold = int(r.varintRead())
+			if r.err != nil {
+				fail(fmt.Errorf("set compression: %w", r.err))
+			}
+		default:
+			fail(fmt.Errorf("expected login success, got 0x%02x", id))
+		}
 	}
-	send(c, 0x03, nil)
+	c.send(0x03, nil)
 
 	knownPacksID, tagsID := int32(14), int32(13)
 	if *protocol >= 777 {
@@ -69,13 +96,17 @@ func main() {
 	var registries []string
 	var playData []byte
 	for {
-		id, data := readPacket(br)
+		id, data := c.readPacket()
 		if *verbose {
 			fmt.Printf("  config 0x%02x (%d bytes)\n", id, len(data))
 		}
 		switch id {
+		case 0x02: // disconnect
+			fail(fmt.Errorf("disconnected during configuration: %s", disconnectReason(data)))
+		case 0x04: // keep alive
+			c.send(0x04, func(w *buf) { w.b = append(w.b, data...) })
 		case knownPacksID:
-			send(c, 0x07, func(w *buf) {
+			c.send(0x07, func(w *buf) {
 				if *known {
 					w.varint(1)
 					w.str("minecraft")
@@ -99,16 +130,23 @@ func main() {
 			tags = frame(append(idBuf.b, data...))
 		case 0x03: // finish configuration
 			if *play {
-				send(c, 0x03, nil)
+				c.send(0x03, nil)
+				keepAliveID := playKeepAliveID(*protocol)
 				deadline := time.Now().Add(time.Duration(*playSecs) * time.Second)
-				c.SetReadDeadline(deadline)
+				c.c.SetReadDeadline(deadline)
 				for {
-					pid, pdata, err := readPacketSoft(br)
+					pid, pdata, err := c.read()
 					if err != nil {
 						break
 					}
 					if *verbose {
 						fmt.Printf("  play 0x%02x (%d bytes)\n", pid, len(pdata))
+					}
+					if pid == keepAliveID {
+						// Answer with the same id so the server does not drop the connection.
+						if c.trySend(playKeepAliveServerbound, func(w *buf) { w.b = append(w.b, pdata...) }) != nil {
+							break
+						}
 					}
 					idBuf := &buf{}
 					idBuf.varint(pid)
@@ -120,7 +158,7 @@ func main() {
 			}
 			goto done
 		default:
-			// disconnect and anything else: ignore
+			// anything else: ignore
 		}
 	}
 done:
@@ -174,7 +212,7 @@ func registryInfo(data []byte) (string, int, int) {
 	name := r.strRead()
 	n := int(r.varintRead())
 	plains := -1
-	for i := 0; i < n; i++ {
+	for i := 0; i < n && r.err == nil; i++ {
 		key := r.strRead()
 		if key == "minecraft:plains" {
 			plains = i
@@ -189,17 +227,79 @@ func registryInfo(data []byte) (string, int, int) {
 	return name, plains, n
 }
 
+// disconnectReason returns the text of a configuration disconnect reason, an NBT text
+// component, when it is a plain string.
+func disconnectReason(data []byte) string {
+	r := &buf{b: data}
+	if r.u8() == 8 {
+		n := int(r.readU16())
+		if v := r.read(n); r.err == nil {
+			return string(v)
+		}
+	}
+	return fmt.Sprintf("%d bytes of text component", len(data))
+}
+
 // ---- packets ----
 
-func send(w io.Writer, id int32, f func(w *buf)) {
+// playKeepAliveServerbound is the play serverbound keep_alive id in 26.2 to 26.4.
+const playKeepAliveServerbound = 28
+
+// playKeepAliveID returns the play clientbound keep_alive id of a protocol version.
+func playKeepAliveID(protocol int) int32 {
+	switch {
+	case protocol >= 778:
+		return 46
+	case protocol >= 777:
+		return 45
+	default:
+		return 44
+	}
+}
+
+// conn frames packets on the connection, compressing them once the server sets a
+// compression threshold (threshold < 0 means no compression).
+type conn struct {
+	c         net.Conn
+	br        *bufio.Reader
+	threshold int
+}
+
+// send writes a packet, exiting on error.
+func (c *conn) send(id int32, f func(w *buf)) {
+	if err := c.trySend(id, f); err != nil {
+		fail(err)
+	}
+}
+
+func (c *conn) trySend(id int32, f func(w *buf)) error {
 	b := &buf{}
 	b.varint(id)
 	if f != nil {
 		f(b)
 	}
-	_, _ = w.Write(frame(b.b))
+	body := b.b
+	if c.threshold >= 0 {
+		out := &buf{}
+		if len(body) >= c.threshold {
+			var z bytes.Buffer
+			zw := zlib.NewWriter(&z)
+			_, _ = zw.Write(body)
+			_ = zw.Close()
+			out.varint(int32(len(body)))
+			out.b = append(out.b, z.Bytes()...)
+		} else {
+			out.varint(0)
+			out.b = append(out.b, body...)
+		}
+		body = out.b
+	}
+	c.c.SetWriteDeadline(time.Now().Add(ioTimeout))
+	_, err := c.c.Write(frame(body))
+	return err
 }
 
+// frame prefixes an uncompressed packet with its length, the format of the saved files.
 func frame(body []byte) []byte {
 	out := &buf{}
 	out.varint(int32(len(body)))
@@ -207,32 +307,58 @@ func frame(body []byte) []byte {
 	return out.b
 }
 
-func readPacketSoft(r *bufio.Reader) (int32, []byte, error) {
-	n, err := readVarInt(r)
+// read reads one packet and returns its id and payload, inflating it if compressed.
+func (c *conn) read() (int32, []byte, error) {
+	n, err := readVarInt(c.br)
 	if err != nil {
 		return 0, nil, err
 	}
+	if n < 0 || n > maxPacket {
+		return 0, nil, fmt.Errorf("bad packet length %d", n)
+	}
 	data := make([]byte, n)
-	if _, err := io.ReadFull(r, data); err != nil {
+	if _, err := io.ReadFull(c.br, data); err != nil {
 		return 0, nil, err
+	}
+	if c.threshold >= 0 {
+		rd := &buf{b: data}
+		size := rd.varintRead()
+		if rd.err != nil {
+			return 0, nil, rd.err
+		}
+		if size < 0 || size > maxPacket {
+			return 0, nil, fmt.Errorf("bad uncompressed length %d", size)
+		}
+		data = data[rd.off:]
+		if size > 0 {
+			zr, err := zlib.NewReader(bytes.NewReader(data))
+			if err != nil {
+				return 0, nil, err
+			}
+			out := make([]byte, size)
+			if _, err := io.ReadFull(zr, out); err != nil {
+				return 0, nil, fmt.Errorf("inflate: %w", err)
+			}
+			data = out
+		}
 	}
 	rd := &buf{b: data}
 	id := rd.varintRead()
+	if rd.err != nil {
+		return 0, nil, rd.err
+	}
 	return id, data[rd.off:], nil
 }
 
-func readPacket(r *bufio.Reader) (int32, []byte) {
-	n, err := readVarInt(r)
+// readPacket reads one packet of the login or configuration state, giving up after
+// ioTimeout and exiting on any error.
+func (c *conn) readPacket() (int32, []byte) {
+	c.c.SetReadDeadline(time.Now().Add(ioTimeout))
+	id, data, err := c.read()
 	if err != nil {
 		fail(err)
 	}
-	data := make([]byte, n)
-	if _, err := io.ReadFull(r, data); err != nil {
-		fail(err)
-	}
-	rd := &buf{b: data}
-	id := rd.varintRead()
-	return id, data[rd.off:]
+	return id, data
 }
 
 func readVarInt(r *bufio.Reader) (int32, error) {
@@ -286,9 +412,13 @@ func (b *buf) str(s string) {
 }
 
 func (b *buf) read(n int) []byte {
-	if b.err != nil || b.off+n > len(b.b) {
+	if b.err != nil || n < 0 || n > len(b.b)-b.off {
 		if b.err == nil {
-			b.err = fmt.Errorf("packet too short")
+			if n < 0 {
+				b.err = fmt.Errorf("negative length %d", n)
+			} else {
+				b.err = fmt.Errorf("packet too short")
+			}
 		}
 		return nil
 	}
@@ -339,10 +469,20 @@ func (b *buf) i32Read() int32 {
 	return int32(binary.BigEndian.Uint32(v))
 }
 
-// skipNBT skips one network NBT value (tag type and payload, the root has no name).
-func (b *buf) skipNBT() { b.skipTag(b.u8()) }
+// maxNBTDepth bounds nested lists and compounds so a corrupt value cannot overflow the stack.
+const maxNBTDepth = 512
 
-func (b *buf) skipTag(t byte) {
+// skipNBT skips one network NBT value (tag type and payload, the root has no name).
+func (b *buf) skipNBT() { b.skipTag(b.u8(), 0) }
+
+func (b *buf) skipTag(t byte, depth int) {
+	if b.err != nil {
+		return
+	}
+	if depth > maxNBTDepth {
+		b.err = fmt.Errorf("nbt nested too deeply")
+		return
+	}
 	switch t {
 	case 0:
 	case 1:
@@ -354,10 +494,7 @@ func (b *buf) skipTag(t byte) {
 	case 4, 6:
 		b.read(8)
 	case 7:
-		n := int(b.i32Read())
-		if n > 0 {
-			b.read(n)
-		}
+		b.read(int(b.i32Read()))
 	case 8:
 		n := int(b.readU16())
 		b.read(n)
@@ -368,28 +505,31 @@ func (b *buf) skipTag(t byte) {
 			b.err = fmt.Errorf("negative list length")
 			return
 		}
-		for i := 0; i < n; i++ {
-			b.skipTag(elem)
+		if elem == 0 {
+			// TAG_End elements have no payload: there is nothing to skip, whatever the count.
+			return
+		}
+		if n > len(b.b)-b.off {
+			// Every other element takes at least one byte.
+			b.err = fmt.Errorf("list length %d exceeds the packet", n)
+			return
+		}
+		for i := 0; i < n && b.err == nil; i++ {
+			b.skipTag(elem, depth+1)
 		}
 	case 10:
 		for {
 			elem := b.u8()
-			if elem == 0 {
+			if elem == 0 || b.err != nil {
 				return
 			}
 			b.skipString()
-			b.skipTag(elem)
+			b.skipTag(elem, depth+1)
 		}
 	case 11:
-		n := int(b.i32Read())
-		if n > 0 {
-			b.read(4 * n)
-		}
+		b.read(4 * int(b.i32Read()))
 	case 12:
-		n := int(b.i32Read())
-		if n > 0 {
-			b.read(8 * n)
-		}
+		b.read(8 * int(b.i32Read()))
 	default:
 		b.err = fmt.Errorf("unknown nbt tag %d", t)
 	}

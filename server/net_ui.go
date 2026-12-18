@@ -1,6 +1,9 @@
 package server
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Network side of titles, the player list, sounds, particles, boss bars, scoreboards, effects,
 // attributes, experience, resource packs, time, weather and signs. The packets are built in
@@ -102,6 +105,7 @@ func (p *Player) sendTeam(old, t *Team) {
 	v := p.ver
 	if old == nil {
 		p.conn.send(v.teamPacket(t, 0, t.Members))
+		p.joinedTeam(t, t.Members)
 		return
 	}
 	if !sameTeamSettings(old, t) {
@@ -114,15 +118,34 @@ func (p *Player) sendTeam(old, t *Team) {
 		}
 	}
 	for _, m := range old.Members {
-		if !slicesContains(t.Members, m) {
+		// the client only removes a member from the team it is in
+		if !slicesContains(t.Members, m) && p.teamOf[m] == t.Name {
 			removed = append(removed, m)
+			delete(p.teamOf, m)
 		}
 	}
 	if len(added) > 0 {
 		p.conn.send(v.teamPacket(t, 3, added))
+		p.joinedTeam(t, added)
 	}
 	if len(removed) > 0 {
 		p.conn.send(v.teamPacket(t, 4, removed))
+	}
+}
+
+// joinedTeam records the members the client has just put in a team. As on the client, a member
+// is in one team at a time, so it leaves the team it was in.
+func (p *Player) joinedTeam(t *Team, members []string) {
+	if p.teamOf == nil {
+		p.teamOf = map[string]string{}
+	}
+	for _, m := range members {
+		if prev, ok := p.teamOf[m]; ok && prev != t.Name {
+			if pt := p.teams[prev]; pt != nil {
+				pt.Members = slices.DeleteFunc(pt.Members, func(s string) bool { return s == m })
+			}
+		}
+		p.teamOf[m] = t.Name
 	}
 }
 
@@ -148,8 +171,9 @@ func (p *Player) sendBelowName() {
 		return
 	}
 	action := byte(2)
-	if len(bn.scores) == 0 {
+	if !bn.created {
 		action = 0
+		bn.created = true
 	}
 	p.conn.send(v.objectivePacket(belowNameObjective, action, bn.title))
 	p.conn.send(v.displayObjectivePacket(2, belowNameObjective))
@@ -163,6 +187,10 @@ func (p *Player) sendBelowNameRemove() {
 
 func (p *Player) sendBelowNameScore(holder string, value int) {
 	p.conn.send(p.ver.scorePacket(holder, belowNameObjective, value, nil))
+}
+
+func (p *Player) sendBelowNameReset(holder string) {
+	p.conn.send(p.ver.resetScorePacket(holder, belowNameObjective))
 }
 
 // ---- effects, attributes, experience ----

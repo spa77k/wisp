@@ -1,5 +1,10 @@
 package server
 
+import (
+	"math"
+	"strings"
+)
+
 // The client's actions: using and releasing items, placing blocks, dropping them, sneaking,
 // sprinting, flying, asking to respawn and swinging. The readers only decode; everything else
 // runs on the game loop.
@@ -16,6 +21,14 @@ func init() {
 	onPlay("minecraft:punch", readPunch) // 26.3 and later: no fields
 }
 
+// readHand reads the hand of an action: 1 is the off hand, anything else the main hand.
+func readHand(r *reader) Hand {
+	if r.varint() == 1 {
+		return OffHand
+	}
+	return MainHand
+}
+
 // handSlot is the inventory slot of the hand an action was made with.
 func (p *Player) handSlot(hand Hand) int {
 	if hand == OffHand {
@@ -26,7 +39,7 @@ func (p *Player) handSlot(hand Hand) int {
 
 // readUseItem reads the right click in the air: hand, sequence, and where the player looked.
 func readUseItem(s *Server, p *Player, r *reader) {
-	hand := Hand(r.varint())
+	hand := readHand(r)
 	r.varint() // sequence
 	r.f32()    // yaw
 	r.f32()    // pitch
@@ -46,9 +59,9 @@ func readUseItem(s *Server, p *Player, r *reader) {
 // readUseItemOn reads the right click on a block: hand, block position, face, where on the face
 // the player clicked, and the sequence the client wants acknowledged.
 func readUseItemOn(s *Server, p *Player, r *reader) {
-	hand := Hand(r.varint())
+	hand := readHand(r)
 	x, y, z := decodePosition(r.i64())
-	face := int8(r.varint())
+	face := r.varint()
 	_, cy, _ := r.f32(), r.f32(), r.f32()
 	r.bool() // inside a block
 	border := r.bool()
@@ -60,8 +73,11 @@ func readUseItemOn(s *Server, p *Player, r *reader) {
 		if !p.online {
 			return
 		}
-		s.fireInteractBlock(p, x, y, z, face, hand)
-		s.placeBlock(p, hand, x, y, z, face, float64(cy), border)
+		// a face that does not exist clicks nothing, but the client still waits for the answer
+		if face >= 0 && face <= 5 {
+			s.fireInteractBlock(p, x, y, z, int8(face), hand)
+			s.placeBlock(p, hand, x, y, z, int8(face), float64(cy), border)
+		}
 		p.conn.send(p.ver.ackDigPacket(seq))
 	}})
 }
@@ -211,7 +227,7 @@ func readClientCommand(s *Server, p *Player, r *reader) {
 
 // readSwing reads the arm swing of 26.2, which names the hand.
 func readSwing(s *Server, p *Player, r *reader) {
-	hand := Hand(r.varint())
+	hand := readHand(r)
 	if r.err != nil {
 		return
 	}
@@ -265,7 +281,7 @@ func (s *Server) placeBlock(p *Player, hand Hand, x, y, z int, face int8, cursor
 			p.conn.send(p.ver.blockChangePacket(tx, ty, tz, current))
 		}
 	}
-	if !replaceableBlock(current) || blockHitsPlayer(tx, ty, tz, p.BoundingBox()) {
+	if ty < worldMinY || ty >= worldMinY+worldHeight || !replaceableBlock(current) || s.blockHitsPlayers(tx, ty, tz) {
 		refuse()
 		return
 	}
@@ -274,8 +290,18 @@ func (s *Server) placeBlock(p *Player, hand Hand, x, y, z int, face int8, cursor
 	}
 }
 
-// blockHitsPlayer reports whether a block at a position would stand in a player's box: as in
-// vanilla, a player cannot place a block inside themselves.
+// blockHitsPlayers reports whether a block at a position would stand in the box of a player
+// who is alive and not a spectator: as in vanilla, a block cannot be placed inside a player.
+func (s *Server) blockHitsPlayers(x, y, z int) bool {
+	for _, o := range s.players {
+		if o.online && !o.dead && o.mode != Spectator && blockHitsPlayer(x, y, z, o.BoundingBox()) {
+			return true
+		}
+	}
+	return false
+}
+
+// blockHitsPlayer reports whether a block at a position would stand in a box.
 func blockHitsPlayer(x, y, z int, b Box) bool {
 	block := Box{float64(x), float64(y), float64(z), float64(x) + 1, float64(y) + 1, float64(z) + 1}
 	return block.Intersects(b)
@@ -301,22 +327,23 @@ var faceNames = [6]string{"down", "up", "north", "south", "west", "east"}
 
 var oppositeFacing = map[string]string{"north": "south", "south": "north", "east": "west", "west": "east"}
 
-// horizontalFacing is the direction a yaw looks in, as a block property value.
+var horizontalFacings = [4]string{"south", "west", "north", "east"}
+
+// horizontalFacing is the direction a yaw looks in, as a block property value. It is vanilla's
+// Direction.fromYRot, so a yaw past ±180 (the client keeps adding up turns) works too.
 func horizontalFacing(yaw float32) string {
-	switch {
-	case yaw >= -45 && yaw < 45:
-		return "south"
-	case yaw >= 45 && yaw < 135:
-		return "west"
-	case yaw >= 135 || yaw < -135:
-		return "north"
-	}
-	return "east"
+	return horizontalFacings[int(math.Floor(float64(yaw)/90+0.5))&3]
+}
+
+// facesPlayerWay reports whether a block's facing is the way the player looks (stairs, doors,
+// fence gates) instead of towards the player (furnaces, chests).
+func facesPlayerWay(name string) bool {
+	return strings.HasSuffix(name, "_stairs") || strings.HasSuffix(name, "_door") || strings.HasSuffix(name, "_fence_gate")
 }
 
 // placeState gives the placed block the turning the client would expect: logs along the clicked
-// face, stairs and slabs top or bottom from where the player clicked, and the other blocks with
-// a facing turned towards the player.
+// face, stairs and slabs top or bottom from where the player clicked, stairs, doors and fence
+// gates the way the player looks, and the other blocks with a facing turned towards the player.
 func placeState(b BlockState, face int8, yaw float32, cursorY float64) BlockState {
 	if _, ok := b.Property("axis"); ok {
 		axis := "y"
@@ -336,11 +363,18 @@ func placeState(b BlockState, face int8, yaw float32, cursorY float64) BlockStat
 			if s, ok := b.With("facing", faceNames[face]); ok {
 				b = s
 			}
-		} else if s, ok := b.With("facing", oppositeFacing[horizontalFacing(yaw)]); ok {
-			b = s
+		} else {
+			facing := horizontalFacing(yaw)
+			if !facesPlayerWay(b.Name()) {
+				facing = oppositeFacing[facing]
+			}
+			if s, ok := b.With("facing", facing); ok {
+				b = s
+			}
 		}
 	}
-	top := face == 1 || (face >= 2 && cursorY > 0.5)
+	// the underside of a block takes the top half, as does the upper half of a side
+	top := face == 0 || (face >= 2 && cursorY > 0.5)
 	if _, ok := b.Property("half"); ok {
 		if top {
 			b, _ = b.With("half", "top")

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -74,7 +75,32 @@ func saveFileConfig(path string, fc *FileConfig) error {
 		return err
 	}
 	data = append(data, '\n')
-	return os.WriteFile(path, data, 0o644)
+	// Write a temporary file in the same directory and rename it over path, so that a
+	// failed write never leaves wisp.json truncated.
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".wisp.json.*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 func buildRuntime(fc *FileConfig) (runtimeSettings, error) {
@@ -237,23 +263,10 @@ func moduleSettings(fc *FileConfig) ([]moduleSetting, error) {
 
 // effectiveModuleTable returns the enabled modules as a table that CLI edits can change.
 // When wisp.json has no "modules" key, the default modules are included so that enabling
-// another module keeps them.
+// another module keeps them. MODULES is ignored here: it only overrides the modules at
+// startup, and following it would drop the modules wisp.json lists from the saved file.
 func effectiveModuleTable(fc *FileConfig) map[string]map[string]any {
 	out := map[string]map[string]any{}
-	if raw := os.Getenv("MODULES"); strings.TrimSpace(raw) != "" {
-		var table map[string]map[string]any
-		if fc.Modules != nil {
-			table = *fc.Modules
-		}
-		for _, n := range list(raw) {
-			if raw, ok := table[n]; ok && raw != nil {
-				out[n] = copyMap(raw)
-			} else {
-				out[n] = map[string]any{}
-			}
-		}
-		return out
-	}
 	if fc.Modules != nil {
 		for n, s := range *fc.Modules {
 			if s == nil {

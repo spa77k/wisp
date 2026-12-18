@@ -88,7 +88,20 @@ func (w *World) LightAt(x, y, z int) (sky, block int) {
 	}
 	sky = read(&l.sky)
 	if l.sky[pi] == nil && l.darkSky&(1<<pi) == 0 {
+		// a section without sky light takes the bottom layer of the nearest one above it, and
+		// full sky light when none above has any
 		sky = 15
+		for p2 := pi + 1; p2 < len(l.sky); p2++ {
+			if l.darkSky&(1<<p2) != 0 {
+				sky = 0
+				break
+			}
+			if b := l.sky[p2]; b != nil {
+				j := (z&15)<<4 | (x & 15)
+				sky = int(b[j>>1]>>(4*(j&1))) & 15
+				break
+			}
+		}
 	}
 	return sky, read(&l.block)
 }

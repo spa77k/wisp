@@ -17,7 +17,7 @@ func TestSetEntityDataMatchesVanilla(t *testing.T) {
 			for _, kind := range entityMetaKinds {
 				t.Run(string(kind), func(t *testing.T) {
 					e, fields := entityWithMeta(kind)
-					pkt := e.metaPacket(v)
+					pkt := e.metaPacket(v, false)
 					if pkt == nil {
 						t.Fatal("no entity data")
 					}
@@ -234,5 +234,84 @@ func skipMetaItem(t *testing.T, v *version, r *reader) {
 	}
 	for range removed {
 		r.varint()
+	}
+}
+
+// TestSetEntityDataFull checks the update packet of an entity at its defaults: every data item
+// the kind can carry goes out, so one set back to its default reaches the client, and each
+// matches the vanilla definition. The first packet leaves the defaults out.
+func TestSetEntityDataFull(t *testing.T) {
+	always := map[EntityKind][]string{
+		KindTNT:          {"DATA_FUSE_ID", "DATA_BLOCK_STATE_ID"},
+		KindFirework:     {"DATA_ID_FIREWORKS_ITEM"},
+		KindBlockDisplay: {"DATA_BLOCK_STATE_ID"},
+		KindItemDisplay:  {"DATA_ITEM_STACK_ID"},
+	}
+	for _, v := range versions {
+		t.Run(v.name, func(t *testing.T) {
+			for _, kind := range entityMetaKinds {
+				t.Run(string(kind), func(t *testing.T) {
+					_, fields := entityWithMeta(kind)
+					e := &Entity{kind: kind, eid: 3}
+					checkEntityData(t, v, string(kind), e.metaPacket(v, true), fields)
+					first := e.metaPacket(v, false)
+					if want := always[kind]; want == nil {
+						if first != nil {
+							t.Fatalf("defaults were sent on spawn: %v", parseSetEntityData(t, v, first))
+						}
+					} else {
+						checkEntityData(t, v, string(kind), first, want)
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestSetEntityDataFullDefaults checks the values of the update packet for an entity at its
+// defaults: no flags, no name, an empty text and the scale 1.
+func TestSetEntityDataFullDefaults(t *testing.T) {
+	v := defaultVersion
+	e := &Entity{kind: KindTextDisplay, eid: 3}
+	fs := splitFrames(t, e.metaPacket(v, true))
+	r := newReader(fs[0].body)
+	r.varint()
+	flagsAt, _ := v.entityMetaField("text_display", "DATA_SHARED_FLAGS_ID")
+	nameAt, _ := v.entityMetaField("text_display", "DATA_CUSTOM_NAME")
+	textAt, _ := v.entityMetaField("text_display", "DATA_TEXT_ID")
+	scaleAt, _ := v.entityMetaField("text_display", "DATA_SCALE_ID")
+	seen := map[byte]bool{}
+	for {
+		index := r.u8()
+		if index == 0xff || r.err != nil {
+			break
+		}
+		typ := r.varint()
+		seen[index] = true
+		switch index {
+		case flagsAt:
+			if f := r.u8(); f != 0 {
+				t.Fatalf("flags %#x, want 0", f)
+			}
+		case nameAt:
+			if r.bool() {
+				t.Fatal("the absent name was sent as present")
+			}
+		case textAt:
+			skipEntityNBT(r)
+		case scaleAt:
+			for range 3 {
+				if s := r.f32(); s != 1 {
+					t.Fatalf("scale %v, want 1", s)
+				}
+			}
+		default:
+			skipMetaValue(t, v, r, typ)
+		}
+	}
+	for _, at := range []byte{flagsAt, nameAt, textAt, scaleAt} {
+		if !seen[at] {
+			t.Fatalf("index %d missing (have %v)", at, seen)
+		}
 	}
 }

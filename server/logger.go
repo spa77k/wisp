@@ -15,12 +15,13 @@ import (
 // to <dir>/latest.log. Like Paper, the previous latest.log is archived as
 // <date>-<n>.log.gz at startup and whenever the local date changes.
 type Logger struct {
-	mu   sync.Mutex
-	out  io.Writer
-	dir  string
-	file *os.File
-	day  string
-	now  func() time.Time
+	mu     sync.Mutex
+	out    io.Writer
+	dir    string
+	file   *os.File
+	day    string
+	now    func() time.Time
+	closed bool // Close was called: latest.log is not opened again
 }
 
 // NewLogger logs to stdout and, if dir is not empty, to files in dir.
@@ -106,7 +107,10 @@ func (l *Logger) write(level, msg string) {
 	}
 	io.WriteString(l.out, b.String())
 	if l.file == nil {
-		return
+		// opening latest.log failed at a change of day: try again, appending
+		if l.dir == "" || l.closed || l.open(false) != nil {
+			return
+		}
 	}
 	if day := now.Format("2006-01-02"); day != l.day {
 		l.file.Close()
@@ -135,6 +139,7 @@ func (l *Logger) Warnf(format string, args ...any) { l.write("WARN", fmt.Sprintf
 func (l *Logger) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.closed = true
 	if l.file == nil {
 		return nil
 	}

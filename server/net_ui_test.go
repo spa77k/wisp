@@ -2,6 +2,8 @@ package server
 
 import (
 	"bytes"
+	"encoding/binary"
+	"math"
 	"strings"
 	"testing"
 )
@@ -853,5 +855,133 @@ func skipPayload(t *testing.T, r *reader, tag byte) {
 		}
 	default:
 		t.Fatalf("unexpected nbt payload tag %d", tag)
+	}
+}
+
+// TestTeamMemberMoves keeps track of the team each member is in on the client: a member put in
+// another team leaves the first, and is removed only from the team it is in.
+func TestTeamMemberMoves(t *testing.T) {
+	s := newTestServer(t, Config{})
+	p := uiTestPlayer(s, defaultVersion)
+	team := p.ver.playID("minecraft:set_player_team")
+	p.SetTeam(Team{Name: "red", Members: []string{"Ann", "Bob"}})
+	p.SetTeam(Team{Name: "blue", Members: []string{"Ann"}})
+	take(t, p.conn)
+	if got := p.teams["red"].Members; len(got) != 1 || got[0] != "Bob" {
+		t.Fatalf("red members %v", got)
+	}
+	if p.teamOf["Ann"] != "blue" || p.teamOf["Bob"] != "red" {
+		t.Fatalf("team of members %v", p.teamOf)
+	}
+	// Ann left red on the client already: dropping her from red sends nothing
+	p.SetTeam(Team{Name: "red", Members: []string{"Bob"}})
+	if fs := take(t, p.conn); len(fs) != 0 {
+		t.Fatalf("red without Ann: %x", ids(fs))
+	}
+	p.SetTeam(Team{Name: "blue"})
+	fs := take(t, p.conn)
+	if len(fs) != 1 || fs[0].id != team {
+		t.Fatalf("blue without Ann: %x", ids(fs))
+	}
+	r := newReader(fs[0].body)
+	if name, action, n, m := r.str(), r.u8(), r.varint(), r.str(); name != "blue" || action != 4 || n != 1 || m != "Ann" {
+		t.Fatalf("leave %q %d %d %q", name, action, n, m)
+	}
+	if _, ok := p.teamOf["Ann"]; ok {
+		t.Fatal("Ann still has a team")
+	}
+	p.RemoveTeam("red")
+	p.ClearTeams()
+	if len(p.teamOf) != 0 || len(p.teams) != 0 {
+		t.Fatalf("teams left %v %v", p.teams, p.teamOf)
+	}
+}
+
+// TestBelowNameUpdates creates the objective once, sends a score of 0, and resets the score of
+// a player who left.
+func TestBelowNameUpdates(t *testing.T) {
+	s := newTestServer(t, Config{})
+	p := uiTestPlayer(s, defaultVersion)
+	p.SetBelowName(Text("hp"))
+	take(t, p.conn)
+	p.SetBelowName(Text("health"))
+	fs := take(t, p.conn)
+	if len(fs) != 2 {
+		t.Fatalf("below name retitle: %x", ids(fs))
+	}
+	r := newReader(fs[0].body)
+	if r.str(); r.u8() != 2 {
+		t.Fatal("a second title created the objective again")
+	}
+	p.SetBelowNameScore("Ann", 0)
+	r = takeOne(t, p, "minecraft:set_score")
+	if holder, _, score := r.str(), r.str(), r.varint(); holder != "Ann" || score != 0 {
+		t.Fatalf("score %q %d", holder, score)
+	}
+	p.SetBelowNameScore("Ann", 0)
+	if fs := take(t, p.conn); len(fs) != 0 {
+		t.Fatalf("same score sent again: %x", ids(fs))
+	}
+
+	o := addPlayer(s, "Watcher")
+	gone := addPlayer(s, "Leaver")
+	o.SetBelowName(Text("hp"))
+	o.SetBelowNameScore("Leaver", 5)
+	take(t, o.conn)
+	s.forgetPlayer(gone)
+	r = takeOne(t, o, "minecraft:reset_score")
+	if holder, has, obj := r.str(), r.bool(), r.str(); holder != "Leaver" || !has || obj != belowNameObjective {
+		t.Fatalf("reset %q %q", holder, obj)
+	}
+	if _, ok := o.belowName.scores["Leaver"]; ok {
+		t.Fatal("the score was kept")
+	}
+}
+
+// TestBossBarOffline shows no bar to a player who has left.
+func TestBossBarOffline(t *testing.T) {
+	s := newTestServer(t, Config{})
+	p := uiTestPlayer(s, defaultVersion)
+	p.online = false
+	b := NewBossBar(Text("x"), 1, "red", "progress")
+	b.AddPlayer(p)
+	if len(b.players) != 0 || len(p.bossBars) != 0 || len(take(t, p.conn)) != 0 {
+		t.Fatal("the bar was shown to a player who left")
+	}
+}
+
+// TestPlayerStateNotNumbers keeps NaN and infinities out of health, food and experience.
+func TestPlayerStateNotNumbers(t *testing.T) {
+	s := newTestServer(t, Config{})
+	p := uiTestPlayer(s, defaultVersion)
+	nan, inf := float32(math.NaN()), float32(math.Inf(1))
+	p.SetHealth(nan)
+	p.Damage(nan, nil)
+	p.SetMaxHealth(nan)
+	p.SetMaxHealth(inf)
+	p.SetFood(10, nan)
+	p.SetFood(10, -inf)
+	p.SetExperience(3, nan)
+	if p.health != 20 || p.maxHealth != 20 || p.food != 10 || p.saturation != 5 || p.xpLevel != 3 || p.xpBar != 0 {
+		t.Fatalf("health %v/%v food %d/%v xp %d/%v", p.health, p.maxHealth, p.food, p.saturation, p.xpLevel, p.xpBar)
+	}
+	if p.Damage(inf, nil) != 0 {
+		t.Fatal("infinite damage left health")
+	}
+}
+
+// TestNegativeBlockPositions rounds positions down, not toward zero.
+func TestNegativeBlockPositions(t *testing.T) {
+	want := make([]byte, 8)
+	binary.BigEndian.PutUint64(want, uint64(decodePositionInt(-1, 64, -2)))
+	for _, v := range versions {
+		r := onePacket(t, v, "minecraft:set_default_spawn_position", v.spawnPositionPacket(Location{X: -0.5, Y: 64.2, Z: -1.5}))
+		if !bytes.Contains(r.rest(), want) {
+			t.Errorf("%s spawn position", v.name)
+		}
+		r = onePacket(t, v, "minecraft:level_particles", v.particlePacket(Particle{Name: "vibration", X: -0.5, Y: 64.2, Z: -1.5}))
+		if !bytes.Contains(r.rest(), want) {
+			t.Errorf("%s vibration position", v.name)
+		}
 	}
 }

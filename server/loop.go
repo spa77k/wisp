@@ -2,6 +2,7 @@ package server
 
 import (
 	"math"
+	"sync/atomic"
 	"time"
 )
 
@@ -42,9 +43,11 @@ type event struct {
 
 // execRequest runs a console or RCON command on the loop and returns its output.
 type execRequest struct {
-	sender *bufferSender
-	line   string
-	done   chan struct{}
+	sender    *bufferSender
+	line      string
+	done      chan struct{}
+	dropped   atomic.Bool // the queue was full, so the command was not run
+	cancelled atomic.Bool // the caller gave up waiting, so the command is not to be run
 }
 
 // post queues an event without waiting. It is for callers that must not block (Post may be
@@ -55,6 +58,7 @@ func (s *Server) post(e event) {
 	default:
 		s.log.Warnf("event queue is full: an event was dropped")
 		if e.exec != nil {
+			e.exec.dropped.Store(true)
 			close(e.exec.done)
 		}
 	}
@@ -62,11 +66,18 @@ func (s *Server) post(e event) {
 
 // postFrom queues an event from a player's reader goroutine. When the queue is full it waits,
 // so the reader stops reading and only that client is slowed down; no event is lost, the quit
-// included.
-func (s *Server) postFrom(e event) {
+// included. It returns false, without queueing, once the game loop has ended.
+func (s *Server) postFrom(e event) bool {
+	select {
+	case <-s.loopDone:
+		return false
+	default:
+	}
 	select {
 	case s.events <- e:
+		return true
 	case <-s.loopDone:
+		return false
 	}
 }
 
@@ -89,7 +100,8 @@ func (s *Server) step(now time.Time) {
 	s.tick++
 	// only the events queued so far: readers keep adding while they are handled
 	for n := len(s.events); n > 0; n-- {
-		s.handle(<-s.events)
+		e := <-s.events
+		s.safeCall("event handler", func() { s.handle(e) })
 	}
 	s.tickPlayers()
 	for _, p := range s.players {
@@ -100,12 +112,12 @@ func (s *Server) step(now time.Time) {
 			s.tickUseItem(p)
 		}
 	}
-	s.world.tickEntities()
+	s.safeCall("entity tick", s.world.tickEntities)
 	s.runTasks()
-	s.world.tickBlockTicks()
+	s.safeCall("block tick", s.world.tickBlockTicks)
 	for _, m := range s.modules {
 		if h, ok := m.(TickHandler); ok {
-			h.OnTick(s.tick)
+			s.safeCall("module "+m.Name()+" OnTick", func() { h.OnTick(s.tick) })
 		}
 	}
 	s.tps.tick(now)
@@ -123,12 +135,15 @@ func (s *Server) shutdown() {
 	for _, p := range s.Players() {
 		p.Kick(reason)
 	}
-	// answer commands still queued
+	// answer commands still queued, and turn away players who were about to join
 	for {
 		select {
 		case e := <-s.events:
 			if e.exec != nil {
 				close(e.exec.done)
+			}
+			if e.kind == evJoin && e.p != nil && e.p.conn != nil {
+				e.p.conn.kickLater(e.p.ver.disconnectPacket(reason))
 			}
 		default:
 			return
@@ -138,8 +153,10 @@ func (s *Server) shutdown() {
 
 func (s *Server) handle(e event) {
 	if e.kind == evExec {
-		s.cmds.dispatch(s, e.exec.sender, e.exec.line)
-		close(e.exec.done)
+		defer close(e.exec.done)
+		if !e.exec.cancelled.Load() {
+			s.cmds.dispatch(s, e.exec.sender, e.exec.line)
+		}
 		return
 	}
 	if e.kind == evFunc {
@@ -225,7 +242,7 @@ func (s *Server) join(p *Player) {
 	}
 	s.players[p.eid] = p
 	s.byUUID[p.uuid] = p
-	p.online = true
+	p.setOnline(true)
 	s.online.Store(int32(len(s.players)))
 
 	// everyone, the newcomer included, learns about the newcomer
@@ -255,13 +272,18 @@ func (s *Server) removePlayer(p *Player, reason Component) {
 		if m.OnClose != nil {
 			m.OnClose(p)
 		}
+		// OnClose may have opened a menu again
+		if m := p.menu; m != nil {
+			p.menu = nil
+			m.removeViewer(p)
+		}
 	}
 	if c := normStack(p.inv.cursor); !c.IsEmpty() {
 		p.inv.cursor = ItemStack{}
 		p.inv.dragMode, p.inv.dragSlots = 0, nil
 		p.throwIntoWorld(c)
 	}
-	p.online = false
+	p.setOnline(false)
 	for b := range p.bossBars {
 		delete(b.players, p)
 	}
@@ -309,7 +331,11 @@ func (s *Server) move(p *Player, e event) {
 		s.trackFall(p, 0, e.onGround)
 	}
 	if e.hasRot {
-		p.yaw, p.pitch = e.yaw, e.pitch
+		if badAngle(e.yaw) || badAngle(e.pitch) {
+			e.hasRot = false // a broken client: keep the old facing
+		} else {
+			p.yaw, p.pitch = e.yaw, max(min(e.pitch, 90), -90)
+		}
 	}
 	tid := p.tid
 	for _, m := range s.modules {
@@ -322,6 +348,8 @@ func (s *Server) move(p *Player, e event) {
 	}
 	s.broadcastMove(p, e.hasPos, e.hasRot)
 }
+
+func badAngle(a float32) bool { return math.IsNaN(float64(a)) || math.IsInf(float64(a), 0) }
 
 // The coordinates a client may move to, as in vanilla.
 const (

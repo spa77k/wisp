@@ -197,6 +197,34 @@ func readMeta(t *testing.T, f frame) map[byte]int32 {
 	return out
 }
 
+// skipMetaTo reads metadata entries up to the one at index and returns its type, with the
+// reader at its value.
+func skipMetaTo(t *testing.T, r *reader, index byte) int32 {
+	t.Helper()
+	for {
+		at := r.u8()
+		if at == 0xff || r.err != nil {
+			t.Fatalf("metadata %d is missing", index)
+		}
+		typ := r.varint()
+		if at == index {
+			return typ
+		}
+		switch typ {
+		case metaByte, metaBoolean:
+			r.u8()
+		case metaVarInt:
+			r.varint()
+		case metaOptComponent:
+			if r.bool() {
+				skipEntityNBT(r)
+			}
+		default:
+			t.Fatalf("unexpected entry %d of type %d", at, typ)
+		}
+	}
+}
+
 // TestItemEntityMeta checks that a dropped item sends the item in the item metadata slot.
 func TestItemEntityMeta(t *testing.T) {
 	s := newTestServer(t, Config{})
@@ -214,10 +242,9 @@ func TestItemEntityMeta(t *testing.T) {
 	}
 	r := newReader(data.body)
 	r.varint()
-	if i := r.u8(); i != 8 {
-		t.Fatalf("item metadata index %d, want 8", i)
-	}
-	if typ := r.varint(); typ != metaItemStack {
+	// the update carries every value; the item comes after the Entity ones
+	typ := skipMetaTo(t, r, 8)
+	if typ != metaItemStack {
 		t.Fatalf("item metadata type %d, want %d", typ, metaItemStack)
 	}
 }
@@ -831,27 +858,9 @@ func TestFireworkExplodes(t *testing.T) {
 	}
 	r := newReader(data.body)
 	r.varint()
-	// the flags and no gravity entries come first; find the item at index 8
-	for {
-		index := r.u8()
-		if index == 0xff {
-			t.Fatal("the firework item is missing")
-		}
-		typ := r.varint()
-		if index == 8 {
-			if typ != metaItemStack {
-				t.Fatalf("firework item type %d", typ)
-			}
-			break
-		}
-		switch typ {
-		case metaByte, metaBoolean:
-			r.u8()
-		case metaVarInt:
-			r.varint()
-		default:
-			t.Fatalf("unexpected entry %d of type %d", index, typ)
-		}
+	// the Entity values come first; find the item at index 8
+	if typ := skipMetaTo(t, r, 8); typ != metaItemStack {
+		t.Fatalf("firework item type %d", typ)
 	}
 	if n := r.varint(); n != 1 {
 		t.Fatalf("firework stack count %d", n)
@@ -1090,5 +1099,392 @@ func TestFireballSpeedsUp(t *testing.T) {
 	vx, vy, vz := ball.Velocity()
 	if math.Abs(vx-want) > 1e-9 || vy != 0 || vz != 0 {
 		t.Fatalf("velocity %v %v %v, want %v 0 0", vx, vy, vz, want)
+	}
+}
+
+// lastEntityData returns the last set_entity_data a player got, by index to the first byte
+// of the value (the flags, a boolean, or whether an optional component is present).
+func lastEntityData(t *testing.T, c *Conn, v *version) map[byte]byte {
+	t.Helper()
+	var data frame
+	for _, f := range take(t, c) {
+		if f.id == v.playID("minecraft:set_entity_data") {
+			data = f
+		}
+	}
+	if data.id == 0 {
+		t.Fatal("no entity data")
+	}
+	readMeta(t, data) // checks the whole packet reads
+	r := newReader(data.body)
+	r.varint()
+	out := map[byte]byte{}
+	for {
+		index := r.u8()
+		if index == 0xff {
+			return out
+		}
+		switch typ := r.varint(); typ {
+		case metaByte, metaBoolean:
+			out[index] = r.u8()
+		case metaOptComponent:
+			out[index] = r.u8()
+			if out[index] != 0 {
+				skipEntityNBT(r)
+			}
+		case metaVarInt, metaBlockState:
+			r.varint()
+			out[index] = 0
+		case metaFloat:
+			r.f32()
+			out[index] = 0
+		case metaVector3:
+			r.f32()
+			r.f32()
+			r.f32()
+			out[index] = 0
+		case metaComponent:
+			skipEntityNBT(r)
+			out[index] = 0
+		default:
+			t.Fatalf("unexpected metadata type %d", typ)
+		}
+	}
+}
+
+// TestEntityMetaBackToDefault checks that values set back to their default reach a player
+// who already sees the entity.
+func TestEntityMetaBackToDefault(t *testing.T) {
+	for _, v := range versions {
+		t.Run(v.name, func(t *testing.T) {
+			s := newTestServer(t, Config{})
+			a := addPlayerVer(s, "A", v)
+			take(t, a.conn)
+			e := s.world.SpawnEntity(KindArmorStand, Location{X: 0, Y: 65, Z: 0})
+			e.SetCustomName(Text("Bob"), true)
+			e.SetGlowing(true)
+			e.SetInvisible(true)
+			e.SetSilent(true)
+			e.SetGravity(false)
+			e.SetArmorStandParts(true, false)
+			e.SetFireTicks(20)
+			take(t, a.conn)
+
+			flagsAt, _ := v.entityMetaField("armor_stand", "DATA_SHARED_FLAGS_ID")
+			nameAt, _ := v.entityMetaField("armor_stand", "DATA_CUSTOM_NAME")
+			visibleAt, _ := v.entityMetaField("armor_stand", "DATA_CUSTOM_NAME_VISIBLE")
+			silentAt, _ := v.entityMetaField("armor_stand", "DATA_SILENT")
+			gravityAt, _ := v.entityMetaField("armor_stand", "DATA_NO_GRAVITY")
+			partsAt, _ := v.entityMetaField("armor_stand", "DATA_CLIENT_FLAGS")
+
+			e.SetCustomName(nil, false)
+			e.SetGlowing(false)
+			e.SetInvisible(false)
+			e.SetSilent(false)
+			e.SetGravity(true)
+			e.SetArmorStandParts(false, true)
+			e.SetFireTicks(0)
+			got := lastEntityData(t, a.conn, v)
+			for _, at := range []byte{flagsAt, nameAt, visibleAt, silentAt, gravityAt, partsAt} {
+				value, ok := got[at]
+				if !ok {
+					t.Fatalf("index %d was not sent (have %v)", at, got)
+				}
+				if value != 0 {
+					t.Fatalf("index %d is %d, want the default 0", at, value)
+				}
+			}
+		})
+	}
+}
+
+// TestDisplayMetaBackToDefault checks the text display's text and the scale going back.
+func TestDisplayMetaBackToDefault(t *testing.T) {
+	s := newTestServer(t, Config{})
+	a := addPlayer(s, "A")
+	take(t, a.conn)
+	v := defaultVersion
+	e := s.world.SpawnEntity(KindTextDisplay, Location{X: 0, Y: 65, Z: 0})
+	e.SetText(Text("hi"))
+	e.SetScale(2)
+	take(t, a.conn)
+	e.SetText(nil)
+	got := lastEntityData(t, a.conn, v)
+	textAt, _ := v.entityMetaField("text_display", "DATA_TEXT_ID")
+	scaleAt, _ := v.entityMetaField("text_display", "DATA_SCALE_ID")
+	if _, ok := got[textAt]; !ok {
+		t.Fatalf("the cleared text was not sent: %v", got)
+	}
+	e.SetScale(1)
+	if got := lastEntityData(t, a.conn, v); !mapHas(got, scaleAt) {
+		t.Fatalf("the scale 1 was not sent: %v", got)
+	}
+
+	i := s.world.SpawnEntity(KindInteraction, Location{X: 0, Y: 65, Z: 0})
+	i.SetInteractionSize(2, 3)
+	take(t, a.conn)
+	i.SetInteractionSize(0, 0)
+	widthAt, _ := v.entityMetaField("interaction", "DATA_WIDTH_ID")
+	if got := lastEntityData(t, a.conn, v); !mapHas(got, widthAt) {
+		t.Fatalf("the default size was not sent: %v", got)
+	}
+}
+
+func mapHas(m map[byte]byte, k byte) bool { _, ok := m[k]; return ok }
+
+// TestFallingBlockRespawnKeepsData checks that a falling block that gets a new block is shown
+// again with its metadata.
+func TestFallingBlockRespawnKeepsData(t *testing.T) {
+	s := newTestServer(t, Config{})
+	a := addPlayer(s, "A")
+	take(t, a.conn)
+	e := s.world.SpawnEntity(KindFallingBlock, Location{X: 0.5, Y: 70, Z: 0.5})
+	e.SetGravity(false)
+	e.SetGlowing(true)
+	take(t, a.conn)
+	e.SetBlock(MustBlock("sand"))
+	got := ids(take(t, a.conn))
+	v := defaultVersion
+	for _, want := range []string{"minecraft:remove_entities", "minecraft:add_entity", "minecraft:set_entity_data"} {
+		if !slices.Contains(got, v.playID(want)) {
+			t.Fatalf("%s missing after the block changed: %x", want, got)
+		}
+	}
+}
+
+// TestSetVelocityLimits checks that a broken or huge velocity does not reach the entity.
+func TestSetVelocityLimits(t *testing.T) {
+	s := newTestServer(t, Config{})
+	e := s.world.SpawnEntity(KindArmorStand, Location{X: 0.5, Y: 65, Z: 0.5})
+	e.SetVelocity(math.NaN(), math.Inf(1), 1e9)
+	vx, vy, vz := e.Velocity()
+	if vx != 0 || vy != 0 || vz != maxVelocity {
+		t.Fatalf("velocity %v %v %v", vx, vy, vz)
+	}
+	e.SetVelocity(-1e9, 0.5, 0)
+	if vx, vy, _ := e.Velocity(); vx != -maxVelocity || vy != 0.5 {
+		t.Fatalf("velocity %v %v", vx, vy)
+	}
+}
+
+// TestTNTFuseAtZero checks that a fuse set to 0 or below explodes on the next tick.
+func TestTNTFuseAtZero(t *testing.T) {
+	for _, fuse := range []int{0, -5} {
+		s := newTestServer(t, Config{})
+		e := s.world.SpawnEntity(KindTNT, Location{X: 0.5, Y: 65, Z: 0.5})
+		e.SetFuse(fuse)
+		if e.fuse != 0 {
+			t.Fatalf("fuse %d became %d", fuse, e.fuse)
+		}
+		tick(s, 1)
+		if !e.Removed() {
+			t.Fatalf("fuse %d: the TNT did not explode", fuse)
+		}
+	}
+}
+
+// tntModule records TNT explosions and spawns an entity from one.
+type tntModule struct {
+	at      [][3]float64
+	spawned *Entity
+	w       *World
+}
+
+func (m *tntModule) Name() string { return "tnt" }
+
+func (m *tntModule) OnTNTExplosion(x, y, z, radius float64) {
+	m.at = append(m.at, [3]float64{x, y, z})
+	m.spawned = m.w.SpawnEntity(KindSnowball, Location{X: x, Y: y + 10, Z: z})
+}
+
+// TestTNTExplosionCentre checks the centre the handlers get, that spectators and the dead are
+// not pushed, and that an entity spawned during the tick waits for the next one.
+func TestTNTExplosionCentre(t *testing.T) {
+	m := &tntModule{}
+	ts, err := NewTestServer(Config{}, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.w = ts.World()
+	old := versions[0] // 26.2 carries the push in the explosion packet
+	a := addPlayerVer(ts.Server, "A", old)
+	b := addPlayerVer(ts.Server, "B", old)
+	ts.Move(a, 1.5, 65, 0.5)
+	ts.Move(b, 0.5, 65, 1.5)
+	b.SetGameMode(Spectator)
+	take(t, a.conn)
+	take(t, b.conn)
+	e := ts.World().SpawnEntity(KindTNT, Location{X: 0.5, Y: 65, Z: 0.5})
+	e.SetFuse(1)
+	ts.Tick(1)
+	if len(m.at) != 1 {
+		t.Fatalf("%d explosions", len(m.at))
+	}
+	if got, want := m.at[0][1], 65+0.98/2; math.Abs(got-want) > 1e-9 {
+		t.Fatalf("explosion y %v, want %v", got, want)
+	}
+	if m.spawned == nil || m.spawned.Age() != 0 {
+		t.Fatal("the entity spawned during the tick was ticked in it")
+	}
+	pushed := func(c *Conn) bool {
+		for _, f := range take(t, c) {
+			if f.id != old.playID("minecraft:explode") {
+				continue
+			}
+			r := newReader(f.body)
+			r.f64()
+			r.f64()
+			r.f64()
+			r.f32()
+			r.i32()
+			return r.bool()
+		}
+		t.Fatal("no explosion")
+		return false
+	}
+	if !pushed(a.conn) {
+		t.Error("the player next to the TNT was not pushed")
+	}
+	if pushed(b.conn) {
+		t.Error("the spectator was pushed")
+	}
+}
+
+// TestFireworkSpeedLimit checks that a sideways rocket does not speed up without end.
+func TestFireworkSpeedLimit(t *testing.T) {
+	s := newTestServer(t, Config{})
+	e := s.world.Firework(Location{X: 0.5, Y: 100, Z: 0.5}, Firework{}, 200)
+	e.vx = 50
+	tick(s, 30)
+	if math.Abs(e.vx) > maxVelocity || math.IsInf(e.x, 0) {
+		t.Fatalf("firework speed %v at %v", e.vx, e.x)
+	}
+}
+
+// TestMoveEntityGuards checks that a broken or huge move does not hang or corrupt the entity.
+func TestMoveEntityGuards(t *testing.T) {
+	s := newTestServer(t, Config{})
+	w := s.world
+	e := w.SpawnEntity(KindArmorStand, Location{X: 0.5, Y: 100, Z: 0.5})
+	w.moveEntity(e, math.NaN(), math.Inf(-1), 0)
+	if e.x != 0.5 || e.y != 100 {
+		t.Fatalf("a broken move moved the entity to %v %v", e.x, e.y)
+	}
+	// a huge move takes at most maxMoveSteps steps and stops at the world border
+	w.moveEntity(e, 1e12, 0, 0)
+	if !finite(e.x) || e.x > 3e7 {
+		t.Fatalf("x %v", e.x)
+	}
+	if !w.boxBlocked(e, math.NaN(), 0, 0) {
+		t.Fatal("a NaN box was free")
+	}
+	e.Teleport(Location{X: 0.5, Y: 1e6, Z: 0.5})
+	if w.boxBlocked(e, 0, -1, 0) {
+		t.Fatal("a box far above the world was blocked")
+	}
+}
+
+// TestProjectileGuards checks that a broken or old projectile is removed.
+func TestProjectileGuards(t *testing.T) {
+	s := newTestServer(t, Config{})
+	w := s.world
+	broken := w.LaunchProjectile(KindSnowball, Location{X: 0.5, Y: 100, Z: 0.5}, 0, 0, 0, nil)
+	broken.vx = math.NaN()
+	still := w.LaunchProjectile(KindSmallFireball, Location{X: 0.5, Y: 100, Z: 0.5}, 0, 0, 0, nil)
+	still.age = maxProjectileAge
+	tick(s, 2)
+	if !broken.Removed() {
+		t.Error("a projectile with a NaN velocity stayed")
+	}
+	if !still.Removed() {
+		t.Error("a projectile that hung still for 5 minutes stayed")
+	}
+	if w, h := entitySize(KindEgg, false, false); w != 0.3125 || h != 0.3125 {
+		t.Errorf("egg size %v %v", w, h)
+	}
+}
+
+// TestProjectileSkipsEntities checks that projectiles fly through TNT, falling blocks, other
+// projectiles and entities their shooter does not see.
+func TestProjectileSkipsEntities(t *testing.T) {
+	m := &recordModule{}
+	ts, err := NewTestServer(Config{}, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := ts.Join("A")
+	ts.Move(a, 40, 65, 40)
+	w := ts.World()
+	tnt := w.SpawnEntity(KindTNT, Location{X: 3.5, Y: 99.5, Z: 0.5})
+	tnt.SetGravity(false)
+	tnt.SetFuse(1000)
+	fb := w.SpawnEntity(KindFallingBlock, Location{X: 5.5, Y: 99.5, Z: 0.5})
+	fb.SetGravity(false)
+	other := w.LaunchProjectile(KindSnowball, Location{X: 7.5, Y: 100, Z: 0.5}, 0, 0, 0, nil)
+	other.SetGravity(false)
+	hidden := w.SpawnEntity(KindArmorStand, Location{X: 9.5, Y: 99.5, Z: 0.5})
+	hidden.SetGravity(false)
+	hidden.HideFrom(a)
+	target := w.SpawnEntity(KindVillager, Location{X: 11.5, Y: 99.5, Z: 0.5})
+	target.SetGravity(false)
+	p := w.LaunchProjectile(KindSnowball, Location{X: 0.5, Y: 100, Z: 0.5}, 1, 0, 0, a)
+	p.SetGravity(false)
+	ts.Tick(20)
+	if len(m.hits) == 0 || m.hits[0] != "snowball->villager" {
+		t.Fatalf("the snowball hit %v", m.hits)
+	}
+}
+
+// TestAttackReachAndTargets checks the reach with vanilla's margin and the players that
+// cannot be attacked: dead ones, spectators and hidden ones.
+func TestAttackReachAndTargets(t *testing.T) {
+	m := &recordModule{}
+	ts, err := NewTestServer(Config{}, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := ts.Join("A")
+	b := ts.Join("B")
+	ts.Move(a, 0.5, 65, 0.5)
+	attack := playReaderNames["minecraft:attack"]
+	hit := func(id int32) {
+		attack(ts.Server, a, newReader(body(func(w *writer) { w.varint(id) })))
+		ts.RunPosted()
+	}
+
+	// 5 blocks away is past the 3 block range but within the margin
+	e := ts.World().SpawnEntity(KindArmorStand, Location{X: 5.5 + 0.25, Y: 65, Z: 0.5})
+	hit(e.EntityID())
+	if len(m.attacked) != 1 {
+		t.Fatalf("an entity 5 blocks away was out of reach: %v", m.attacked)
+	}
+	e.Teleport(Location{X: 7.5 + 0.25, Y: 65, Z: 0.5})
+	hit(e.EntityID())
+	if len(m.attacked) != 1 {
+		t.Fatal("an entity 7 blocks away was reached")
+	}
+
+	ts.Move(b, 2.5, 65, 0.5)
+	b.SetGameMode(Spectator)
+	hit(b.EntityID())
+	if len(m.attacks) != 0 {
+		t.Fatal("a spectator was attacked")
+	}
+	b.SetGameMode(Survival)
+	a.HidePlayer(b)
+	hit(b.EntityID())
+	if len(m.attacks) != 0 {
+		t.Fatal("a hidden player was attacked")
+	}
+	a.ShowPlayer(b)
+	b.dead = true
+	hit(b.EntityID())
+	if len(m.attacks) != 0 {
+		t.Fatal("a dead player was attacked")
+	}
+	b.dead = false
+	hit(b.EntityID())
+	if len(m.attacks) != 1 {
+		t.Fatal("the player could not be attacked")
 	}
 }

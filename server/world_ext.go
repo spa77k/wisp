@@ -110,6 +110,14 @@ func (w *World) Time() (timeOfDay int64, advance bool) {
 // non-air block within maxDist, the face it entered through (0 down, 1 up, 2 north, 3 south,
 // 4 west, 5 east) and the distance.
 func (w *World) RayTraceBlock(ox, oy, oz, dx, dy, dz, maxDist float64) (x, y, z int, face int8, dist float64, ok bool) {
+	for _, v := range [...]float64{ox, oy, oz, dx, dy, dz, maxDist} {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, 0, 0, -1, 0, false
+		}
+	}
+	if maxDist < 0 {
+		return 0, 0, 0, -1, 0, false
+	}
 	x, y, z = int(math.Floor(ox)), int(math.Floor(oy)), int(math.Floor(oz))
 	step := func(d float64) int {
 		if d > 0 {

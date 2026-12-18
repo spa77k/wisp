@@ -80,3 +80,30 @@ func TestEntityTeleportSyncsBase(t *testing.T) {
 		})
 	}
 }
+
+// TestQuitWithMenuReopenedOnClose checks a menu that OnClose opens again on a leaving player
+// does not keep the player as a viewer.
+func TestQuitWithMenuReopenedOnClose(t *testing.T) {
+	s := newTestServer(t, Config{})
+	p := addPlayer(s, "A")
+	again := &Menu{Rows: 1}
+	m := &Menu{Rows: 3, OnClose: func(p *Player) { p.OpenMenu(again) }}
+	p.OpenMenu(m)
+	s.handle(event{kind: evQuit, p: p})
+	if p.menu != nil || len(again.viewers) != 0 || len(m.viewers) != 0 {
+		t.Fatalf("the leaving player is still a viewer: menu %v, %d and %d viewers", p.menu, len(m.viewers), len(again.viewers))
+	}
+}
+
+// TestOnlineFlagFollowsOnline checks the reader's copy of online follows the game loop's.
+func TestOnlineFlagFollowsOnline(t *testing.T) {
+	s := newTestServer(t, Config{})
+	p := addPlayer(s, "A")
+	if !p.onlineFlag.Load() {
+		t.Fatal("not online after joining")
+	}
+	s.handle(event{kind: evQuit, p: p})
+	if p.onlineFlag.Load() {
+		t.Fatal("still online after leaving")
+	}
+}

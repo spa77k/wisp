@@ -100,7 +100,11 @@ func (m *commandMap) dispatch(s *Server, sender CommandSender, line string) {
 		return
 	}
 	ctx := &CommandContext{Server: s, Sender: sender, Label: label, Args: strings.Fields(input), Input: strings.TrimSpace(input)}
-	err := cmd.Run(ctx)
+	var err error
+	if !s.safeCall("command /"+label, func() { err = cmd.Run(ctx) }) {
+		sender.SendMessage(Text("An unexpected error occurred trying to execute that command").Color("red"))
+		return
+	}
 	var ce *CommandError
 	switch {
 	case err == nil:
@@ -129,6 +133,9 @@ func (b *bufferSender) Player() *Player           { return nil }
 // ErrStopped is returned by Execute once the server has stopped.
 var ErrStopped = errors.New("server is stopped")
 
+// ErrQueueFull is returned by Execute when the game loop has too much queued to take the command.
+var ErrQueueFull = errors.New("event queue full")
+
 // Execute runs a command as an operator named senderName ("Server" for the console,
 // "Rcon" for RCON) and returns its replies. It may be called from any goroutine.
 func (s *Server) Execute(senderName, line string) ([]string, error) {
@@ -139,12 +146,19 @@ func (s *Server) Execute(senderName, line string) ([]string, error) {
 	default:
 	}
 	s.post(event{kind: evExec, exec: req})
+	timeout := time.NewTimer(10 * time.Second)
+	defer timeout.Stop()
 	select {
 	case <-req.done:
+		if req.dropped.Load() {
+			return nil, ErrQueueFull
+		}
 		return req.sender.lines, nil
 	case <-s.loopDone:
 		return nil, ErrStopped
-	case <-time.After(10 * time.Second):
+	case <-timeout.C:
+		// the loop may still get to it: it must not run once the caller has given up
+		req.cancelled.Store(true)
 		return nil, errors.New("timed out")
 	}
 }

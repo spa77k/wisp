@@ -1,6 +1,7 @@
 package server
 
 import (
+	"math"
 	"testing"
 )
 
@@ -174,5 +175,77 @@ func TestAngle8(t *testing.T) {
 		if got := angle8(deg); got != want {
 			t.Errorf("angle8(%v) = %d, want %d", deg, got, want)
 		}
+	}
+}
+
+// TestSignKeptOnOtherSign sends the text again when a sign becomes another kind of sign, since
+// the client drops it with the old block, and not when only its facing changes.
+func TestSignKeptOnOtherSign(t *testing.T) {
+	s := newTestServer(t, Config{ViewDistance: 1})
+	p := addPlayer(s, "Ann")
+	w := s.world
+	w.SetBlock(1, 70, 2, MustBlock("oak_sign"))
+	w.SetSign(1, 70, 2, Sign{Front: [4]Component{Text("hi")}})
+	take(t, p.conn)
+	blockChange, data := defaultVersion.playID("minecraft:block_update"), defaultVersion.playID("minecraft:block_entity_data")
+
+	w.SetBlock(1, 70, 2, MustBlock("birch_sign"))
+	if fs := take(t, p.conn); len(fs) != 2 || fs[0].id != blockChange || fs[1].id != data {
+		t.Fatalf("other sign: %x", ids(fs))
+	}
+	if w.SignAt(1, 70, 2) == nil {
+		t.Fatal("the text was dropped")
+	}
+	w.SetBlock(1, 70, 2, MustBlock("birch_sign[rotation=4]"))
+	if fs := take(t, p.conn); len(fs) != 1 || fs[0].id != blockChange {
+		t.Fatalf("turned sign: %x", ids(fs))
+	}
+	// in a batch the text follows the blocks
+	w.SetBlocks([]BlockChange{{X: 1, Y: 70, Z: 2, Block: MustBlock("spruce_sign")}, {X: 1, Y: 71, Z: 2, Block: MustBlock("stone")}})
+	if fs := take(t, p.conn); len(fs) != 2 || fs[1].id != data {
+		t.Fatalf("batched sign: %x", ids(fs))
+	}
+}
+
+// TestRayTraceBlockBadInput finds nothing for a ray that is not a number.
+func TestRayTraceBlockBadInput(t *testing.T) {
+	s := newTestServer(t, Config{})
+	w := s.world
+	w.SetBlock(0, 64, 3, MustBlock("stone"))
+	if _, _, z, _, _, ok := w.RayTraceBlock(0.5, 64.5, 0.5, 0, 0, 1, 10); !ok || z != 3 {
+		t.Fatal("the ray missed the stone")
+	}
+	nan, inf := math.NaN(), math.Inf(1)
+	for i, args := range [][7]float64{
+		{nan, 64.5, 0.5, 0, 0, 1, 10},
+		{0.5, 64.5, 0.5, 0, nan, 1, 10},
+		{0.5, 64.5, inf, 0, 0, 1, 10},
+		{0.5, 64.5, 0.5, 0, 0, -inf, 10},
+		{0.5, 64.5, 0.5, 0, 0, 1, nan},
+		{0.5, 64.5, 0.5, 0, 0, 1, inf},
+		{0.5, 64.5, 0.5, 0, 0, 1, -1},
+	} {
+		x, y, z, face, dist, ok := w.RayTraceBlock(args[0], args[1], args[2], args[3], args[4], args[5], args[6])
+		if ok || x != 0 || y != 0 || z != 0 || face != -1 || dist != 0 {
+			t.Errorf("case %d: %d %d %d %d %v %v", i, x, y, z, face, dist, ok)
+		}
+	}
+}
+
+// TestSnapshotSignsCopied keeps a snapshot's sign text apart from the world's.
+func TestSnapshotSignsCopied(t *testing.T) {
+	s := newTestServer(t, Config{})
+	w := s.world
+	w.SetBlock(1, 70, 2, MustBlock("oak_sign"))
+	w.SetSign(1, 70, 2, Sign{Front: [4]Component{Text("old")}})
+	snap := w.Snapshot()
+	w.SignAt(1, 70, 2).Front[0]["text"] = "changed"
+	if got := snap.Signs[0].Sign.Front[0].PlainText(); got != "old" {
+		t.Fatalf("snapshot text %q", got)
+	}
+	w.Restore(snap)
+	snap.Signs[0].Sign.Front[0]["text"] = "changed again"
+	if got := w.SignAt(1, 70, 2).Front[0].PlainText(); got != "old" {
+		t.Fatalf("restored text %q", got)
 	}
 }

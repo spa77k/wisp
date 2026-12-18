@@ -56,10 +56,10 @@ func (w *World) stepPhysics(e *Entity) {
 	case KindTNT:
 		if e.fuse > 0 {
 			e.fuse--
-			if e.fuse == 0 {
-				w.explodeTNT(e)
-				return
-			}
+		}
+		if e.fuse <= 0 {
+			w.explodeTNT(e)
+			return
 		}
 	}
 
@@ -122,9 +122,9 @@ func (w *World) stepPhysics(e *Entity) {
 // stepFirework flies like a rocket: it speeds up sideways and rises 0.04 a tick, and explodes
 // when its life runs out.
 func (w *World) stepFirework(e *Entity) {
-	e.vx *= 1.15
-	e.vz *= 1.15
-	e.vy += 0.04
+	e.vx = limitVelocity(e.vx * 1.15)
+	e.vz = limitVelocity(e.vz * 1.15)
+	e.vy = limitVelocity(e.vy + 0.04)
 	hit := w.moveEntity(e, e.vx, e.vy, e.vz)
 	if hit.x || hit.z {
 		e.vx, e.vz = 0, 0
@@ -152,12 +152,17 @@ type TNTExplosionHandler interface {
 	OnTNTExplosion(x, y, z, radius float64)
 }
 
-// explodeTNT blows up a primed TNT with the vanilla radius and pushes nearby players.
+// explodeTNT blows up a primed TNT with the vanilla radius and pushes nearby players. The
+// handlers, the effect and the push all use the middle of the TNT as the centre.
 func (w *World) explodeTNT(e *Entity) {
 	const radius = 4.0
+	cx, cy, cz := e.x, e.y+e.size()/2, e.z
 	push := map[*Player][3]float64{}
 	for _, p := range w.s.players {
-		d := math.Sqrt(distSq(p.x, p.y, p.z, e.x, e.y, e.z))
+		if p.dead || p.mode == Spectator {
+			continue
+		}
+		d := math.Sqrt(distSq(p.x, p.y, p.z, cx, cy, cz))
 		if d > radius {
 			continue
 		}
@@ -167,14 +172,14 @@ func (w *World) explodeTNT(e *Entity) {
 			push[p] = [3]float64{0, f, 0}
 			continue
 		}
-		push[p] = [3]float64{(p.x - e.x) / d * f, (p.y - e.y) / d * f, (p.z - e.z) / d * f}
+		push[p] = [3]float64{(p.x - cx) / d * f, (p.y - cy) / d * f, (p.z - cz) / d * f}
 	}
 	for _, mod := range w.s.modules {
 		if h, ok := mod.(TNTExplosionHandler); ok {
-			h.OnTNTExplosion(e.x, e.y+e.size()/16, e.z, radius)
+			h.OnTNTExplosion(cx, cy, cz, radius)
 		}
 	}
-	w.Explosion(e.x, e.y+e.size()/2, e.z, radius, push)
+	w.Explosion(cx, cy, cz, radius, push)
 	e.Remove()
 }
 
@@ -190,13 +195,19 @@ type moveResult struct {
 	ground  bool
 }
 
-// moveEntity moves the entity by a delta, a little at a time, and stops it at blocks.
+// maxMoveSteps bounds the collision steps of one move (0.45 blocks each).
+const maxMoveSteps = 64
+
+// moveEntity moves the entity by a delta, a little at a time, and stops it at blocks. A delta
+// that is not a finite number does not move it; a longer one than maxMoveSteps steps takes
+// longer steps.
 func (w *World) moveEntity(e *Entity, dx, dy, dz float64) moveResult {
 	var res moveResult
-	steps := int(math.Ceil(math.Max(math.Abs(dx), math.Max(math.Abs(dy), math.Abs(dz))) / 0.45))
-	if steps < 1 {
-		steps = 1
+	if !finite(dx) || !finite(dy) || !finite(dz) {
+		return res
 	}
+	steps := int(math.Ceil(math.Max(math.Abs(dx), math.Max(math.Abs(dy), math.Abs(dz))) / 0.45))
+	steps = min(max(steps, 1), maxMoveSteps)
 	sx, sy, sz := dx/float64(steps), dy/float64(steps), dz/float64(steps)
 	for range steps {
 		if sy != 0 {
@@ -245,9 +256,17 @@ func (w *World) boxBlocked(e *Entity, dx, dy, dz float64) bool {
 	b.MaxY += dy
 	b.MinZ += dz
 	b.MaxZ += dz
+	if !finite(b.MinX) || !finite(b.MaxX) || !finite(b.MinY) || !finite(b.MaxY) || !finite(b.MinZ) || !finite(b.MaxZ) {
+		return true
+	}
+	if math.Abs(b.MinX) > 3e7 || math.Abs(b.MaxX) > 3e7 || math.Abs(b.MinZ) > 3e7 || math.Abs(b.MaxZ) > 3e7 {
+		return true // outside the world border
+	}
 	const eps = 1e-7
 	x0, y0, z0 := int(math.Floor(b.MinX)), int(math.Floor(b.MinY)), int(math.Floor(b.MinZ))
 	x1, y1, z1 := int(math.Floor(b.MaxX-eps)), int(math.Floor(b.MaxY-eps)), int(math.Floor(b.MaxZ-eps))
+	// above and below the world there are no blocks to look at
+	y0, y1 = max(y0, worldMinY), min(y1, worldMinY+worldHeight-1)
 	for y := y0; y <= y1; y++ {
 		for z := z0; z <= z1; z++ {
 			for x := x0; x <= x1; x++ {
@@ -285,10 +304,19 @@ func (w *World) pickupNear(e *Entity) {
 	}
 }
 
+// maxProjectileAge is how many ticks a projectile flies (5 minutes) before it is removed.
+const maxProjectileAge = 6000
+
+func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+
 // stepProjectile moves a flying projectile and reports the first thing it hits.
 func (w *World) stepProjectile(e *Entity) {
 	ox, oy, oz := e.x, e.y, e.z
 	dx, dy, dz := e.vx, e.vy, e.vz
+	if !finite(ox) || !finite(oy) || !finite(oz) || !finite(dx) || !finite(dy) || !finite(dz) || e.age > maxProjectileAge {
+		e.Remove() // broken, or flying (or hanging still without gravity) for too long
+		return
+	}
 	length := math.Sqrt(dx*dx + dy*dy + dz*dz)
 	if length < 1e-9 {
 		return
@@ -320,8 +348,12 @@ func (w *World) stepProjectile(e *Entity) {
 		}
 	}
 	for _, other := range w.entities {
-		if other == e || other.removed || other.kind == KindItem {
-			continue // projectiles fly through dropped items
+		if other == e || other.removed || other.kind == KindItem || other.kind == KindTNT ||
+			other.kind == KindFallingBlock || projectileKind(other.kind) {
+			continue // projectiles fly through dropped items, TNT, falling blocks and each other
+		}
+		if e.shooter != nil && !other.VisibleTo(e.shooter) {
+			continue // the shooter does not see it
 		}
 		if _, h := entitySize(other.kind, other.small, other.marker); h == 0 {
 			continue
@@ -371,7 +403,8 @@ func (w *World) tickEntities() {
 	if len(w.entities) == 0 {
 		return
 	}
-	for _, e := range w.entities {
+	// the entities of the tick start: one a handler spawns waits for the next tick
+	for _, e := range w.Entities() {
 		if e.removed {
 			continue
 		}

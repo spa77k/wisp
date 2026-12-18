@@ -217,3 +217,26 @@ func TestLightAt(t *testing.T) {
 		t.Fatalf("lantern block light = %d", block)
 	}
 }
+
+// TestLightAtUnderRoof reads the sky light below the lowest section sent as the light of the
+// bottom of the section above it, not as open sky.
+func TestLightAtUnderRoof(t *testing.T) {
+	s := &Server{cfg: Config{ViewDistance: 4}, log: &Logger{out: io.Discard, now: time.Now}}
+	s.world = newWorld(s)
+	w := s.world
+	w.Fill(-16, 100, -16, 31, 100, 31, MustBlock("stone"))
+	for _, y := range []int{99, 80, 50, 0, -64} {
+		if sky, _ := w.LightAt(5, y, 5); sky != 0 {
+			t.Errorf("sky light under the roof at y %d = %d", y, sky)
+		}
+	}
+	if sky, _ := w.LightAt(5, 101, 5); sky != 15 {
+		t.Errorf("sky light above the roof = %d", sky)
+	}
+	// a single block shades only its column, a little
+	w.Fill(-16, 100, -16, 31, 100, 31, Air)
+	w.SetBlock(5, 100, 5, MustBlock("stone"))
+	if a, b := w.LightAt(5, 20, 5); a != 14 || b != 0 {
+		t.Errorf("sky light far under one block = %d", a)
+	}
+}

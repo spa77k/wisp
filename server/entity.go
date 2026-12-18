@@ -218,10 +218,22 @@ func (e *Entity) moved() {
 	}
 }
 
-// SetVelocity sets the velocity in blocks per tick (used by entities with physics).
+// SetVelocity sets the velocity in blocks per tick (used by entities with physics). A NaN or
+// infinite component counts as 0, and each is held within maxVelocity.
 func (e *Entity) SetVelocity(vx, vy, vz float64) {
-	e.vx, e.vy, e.vz = vx, vy, vz
+	e.vx, e.vy, e.vz = limitVelocity(vx), limitVelocity(vy), limitVelocity(vz)
 	e.sendVelocity()
+}
+
+// maxVelocity is the most an entity moves along one axis in a tick, in blocks.
+const maxVelocity = 100
+
+// limitVelocity makes one velocity component a finite value within maxVelocity.
+func limitVelocity(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return min(max(v, -maxVelocity), maxVelocity)
 }
 
 // SetCustomName sets the name tag; visible shows it without looking at the entity.
@@ -303,9 +315,19 @@ func (e *Entity) SetBlock(b BlockState) {
 	}
 	e.block = b
 	if e.kind == KindFallingBlock {
-		// a falling block only carries its block in the spawn packet
+		// a falling block only carries its block in the spawn packet; the new one starts
+		// without the metadata and equipment, so those go again
 		e.sendToSeen(func(v *version) []byte {
-			return append(v.entityDestroyPacket(e.eid), v.spawnEntityKindPacket(e)...)
+			spawn := v.spawnEntityKindPacket(e)
+			pkt := append(v.entityDestroyPacket(e.eid), spawn...)
+			if spawn == nil {
+				return pkt
+			}
+			pkt = append(pkt, e.metaPacket(v, false)...)
+			for slot, s := range e.equipment {
+				pkt = append(pkt, v.equipmentPacket(e.eid, slot, s)...)
+			}
+			return pkt
 		})
 		return
 	}
@@ -352,8 +374,10 @@ func (e *Entity) SetFireTicks(ticks int) {
 // FireTicks returns the remaining burning ticks.
 func (e *Entity) FireTicks() int { return e.fireTicks }
 
-// SetFuse sets a TNT entity's fuse in ticks; when it runs out the entity explodes.
+// SetFuse sets a TNT entity's fuse in ticks; when it runs out the entity explodes. A negative
+// fuse is 0, which explodes on the next tick.
 func (e *Entity) SetFuse(ticks int) {
+	ticks = max(ticks, 0)
 	if ticks != e.fuse {
 		e.fuse = ticks
 		e.sendMeta()
@@ -486,7 +510,7 @@ func entitySize(k EntityKind, small, marker bool) (w, h float64) {
 		return 0.25, 0.25
 	case KindArrow:
 		return 0.5, 0.5
-	case KindSnowball, KindSmallFireball, KindWindCharge, KindEnderPearl:
+	case KindSnowball, KindEgg, KindSmallFireball, KindWindCharge, KindEnderPearl:
 		return 0.3125, 0.3125
 	case KindFireball:
 		return 1, 1

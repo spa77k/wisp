@@ -65,30 +65,79 @@ type client struct {
 	id int32
 }
 
+// Packet types of the Source RCON protocol.
+const (
+	typeResponse = 0
+	typeCommand  = 2
+	typeAuth     = 3
+)
+
 func dial(addr, password string) (*client, error) {
 	nc, err := net.DialTimeout("tcp", addr, 5*time.Second)
 	if err != nil {
 		return nil, err
 	}
 	c := &client{Conn: nc}
-	id, _, _, err := c.request(3, password)
-	if err != nil {
+	if err := c.login(password); err != nil {
 		nc.Close()
 		return nil, err
-	}
-	if id == -1 {
-		nc.Close()
-		return nil, errors.New("wrong password")
 	}
 	return c, nil
 }
 
-func (c *client) run(cmd string) (string, error) {
-	_, _, body, err := c.request(2, cmd)
-	return body, err
+func (c *client) login(password string) error {
+	c.SetDeadline(time.Now().Add(15 * time.Second))
+	authID, err := c.send(typeAuth, password)
+	if err != nil {
+		return err
+	}
+	for {
+		id, typ, _, err := c.recv()
+		switch {
+		case err != nil:
+			return err
+		case typ == typeResponse:
+			// some servers send an empty response before the auth reply
+		case id == -1:
+			return errors.New("wrong password")
+		case id == authID:
+			return nil
+		default:
+			return fmt.Errorf("unexpected reply id %d to login", id)
+		}
+	}
 }
 
-func (c *client) request(typ int32, body string) (int32, int32, string, error) {
+// run sends a command and returns its reply. A long reply comes in several packets, so an
+// empty response packet is sent after the command: the server answers it after the last
+// part of the reply, which marks the end.
+func (c *client) run(cmd string) (string, error) {
+	c.SetDeadline(time.Now().Add(15 * time.Second))
+	cmdID, err := c.send(typeCommand, cmd)
+	if err != nil {
+		return "", err
+	}
+	endID, err := c.send(typeResponse, "")
+	if err != nil {
+		return "", err
+	}
+	var out strings.Builder
+	for {
+		id, _, body, err := c.recv()
+		if err != nil {
+			return "", err
+		}
+		switch id {
+		case cmdID:
+			out.WriteString(body)
+		case endID, -1: // servers that do not know the empty packet answer it as unauthorized
+			return out.String(), nil
+		}
+	}
+}
+
+// send writes a packet with the next id and returns the id.
+func (c *client) send(typ int32, body string) (int32, error) {
 	c.id++
 	buf := make([]byte, 12, 14+len(body))
 	binary.LittleEndian.PutUint32(buf[0:4], uint32(10+len(body)))
@@ -96,10 +145,11 @@ func (c *client) request(typ int32, body string) (int32, int32, string, error) {
 	binary.LittleEndian.PutUint32(buf[8:12], uint32(typ))
 	buf = append(buf, body...)
 	buf = append(buf, 0, 0)
-	c.SetDeadline(time.Now().Add(15 * time.Second))
-	if _, err := c.Write(buf); err != nil {
-		return 0, 0, "", err
-	}
+	_, err := c.Write(buf)
+	return c.id, err
+}
+
+func (c *client) recv() (id, typ int32, body string, err error) {
 	var n int32
 	if err := binary.Read(c, binary.LittleEndian, &n); err != nil {
 		return 0, 0, "", err
@@ -111,9 +161,9 @@ func (c *client) request(typ int32, body string) (int32, int32, string, error) {
 	if _, err := io.ReadFull(c, resp); err != nil {
 		return 0, 0, "", err
 	}
-	id := int32(binary.LittleEndian.Uint32(resp[0:4]))
-	rtyp := int32(binary.LittleEndian.Uint32(resp[4:8]))
-	return id, rtyp, strings.TrimRight(string(resp[8:]), "\x00"), nil
+	id = int32(binary.LittleEndian.Uint32(resp[0:4]))
+	typ = int32(binary.LittleEndian.Uint32(resp[4:8]))
+	return id, typ, strings.TrimRight(string(resp[8:]), "\x00"), nil
 }
 
 func env(key, def string) string {

@@ -16,6 +16,8 @@ func TestPlainText(t *testing.T) {
 		{Translate("unknown.key"), "unknown.key"},
 		{Component{"translate": "unknown.key", "fallback": "Fallback %s", "with": []any{Text("x")}}, "Fallback x"},
 		{Component{"text": "a", "extra": []any{"b", Text("c")}}, "abc"},
+		{Component{"text": "a", "extra": []Component{Text("b"), Text("c")}}, "abc"},
+		{Component{"translate": "chat.type.text", "with": []Component{Text("Alex"), Text("hi")}}, "<Alex> hi"},
 	}
 	for _, c := range cases {
 		if got := c.c.PlainText(); got != c.want {
@@ -114,5 +116,17 @@ func TestModifiedUTF8(t *testing.T) {
 	want := []byte{0, 11, 'a', 0xc0, 0x80, 0xc3, 0xa9, 0xed, 0xa0, 0xbd, 0xed, 0xb8, 0x80}
 	if !bytes.Equal(w.b, want) {
 		t.Fatalf("% x\nwant % x", w.b, want)
+	}
+}
+
+// TestComponentListNBT writes a []Component the way a []any of the same components is written.
+func TestComponentListNBT(t *testing.T) {
+	a := Component{"text": "a", "extra": []Component{Text("b"), Text("c")}}
+	b := Component{"text": "a", "extra": []any{Text("b"), Text("c")}}
+	if !bytes.Equal(a.nbt(), b.nbt()) {
+		t.Fatalf("[]Component nbt %x, []any nbt %x", a.nbt(), b.nbt())
+	}
+	if got := (Component{"extra": []Component{Text("x")}}).PlainText(); got != "x" {
+		t.Fatalf("plain %q", got)
 	}
 }

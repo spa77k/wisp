@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -263,6 +264,9 @@ type World struct {
 	// batch collects the block changes of SetBlocks to send them together; nil otherwise
 	batch *blockBatch
 
+	// gen counts the restores, so that work going over the chunks can tell they were replaced
+	gen uint64
+
 	// work buffers of light, reused between chunks
 	lightDamp, lightSky, lightBlk []uint8
 	lightQueue                    []int32
@@ -372,6 +376,7 @@ type sectionKey struct{ x, y, z int32 }
 type blockBatch struct {
 	order   []sectionKey
 	changed map[sectionKey]*[64]uint64
+	signs   []blockPos // signs whose text is sent again after the blocks
 }
 
 func (bt *blockBatch) add(x, y, z int) {
@@ -405,6 +410,11 @@ func (w *World) flushBatch(bt *blockBatch) {
 			}
 			return v.sectionBlocksPacket(k, m, n, sec)
 		})
+	}
+	for _, p := range bt.signs {
+		if w.signs[p] != nil {
+			w.sendBlockEntity(p.x, p.y, p.z)
+		}
 	}
 }
 
@@ -449,6 +459,7 @@ func (w *World) sendToViewers(cx, cz int32, build func(v *version) []byte) {
 
 // place stores a block, shows it and tells the modules. It reports whether the block changed.
 func (w *World) place(x, y, z int, b BlockState) bool {
+	hadSign := len(w.signs) > 0 && w.signs[blockPos{x, y, z}] != nil
 	old, changed := w.set(x, y, z, b)
 	if !changed {
 		return false
@@ -459,6 +470,16 @@ func (w *World) place(x, y, z int, b BlockState) bool {
 		}
 	} else {
 		w.sendToViewers(floorDiv16(x), floorDiv16(z), func(v *version) []byte { return v.blockChangePacket(x, y, z, b) })
+	}
+	if hadSign && isSignBlock(b) && old.Name() != b.Name() {
+		// the text stays, but the client drops it with the old block: send it again
+		if w.batch != nil {
+			if len(w.s.players) > 0 {
+				w.batch.signs = append(w.batch.signs, blockPos{x, y, z})
+			}
+		} else {
+			w.sendBlockEntity(x, y, z)
+		}
 	}
 	w.s.fireBlockChange(x, y, z, old, b)
 	return true
@@ -498,9 +519,16 @@ func (w *World) ClearBox(x1, y1, z1, x2, y2, z2 int) {
 		sec *section
 	}
 	var gone []goneSection
+	gen := w.gen
 	w.batched(func() {
 		for _, pos := range inBox {
+			if w.gen != gen {
+				return // a module restored the world while being told about a change
+			}
 			c := w.chunks[pos]
+			if c == nil {
+				continue // a module cleared it while being told about a change
+			}
 			bx, bz := int(pos.x)*16, int(pos.z)*16
 			for si := (y1 - worldMinY) >> 4; si <= (y2-worldMinY)>>4; si++ {
 				if c.sections[si] == nil {
@@ -528,10 +556,10 @@ func (w *World) ClearBox(x1, y1, z1, x2, y2, z2 int) {
 				}
 			}
 		}
-		if w.derivedBlocks > 0 {
+		if w.derivedBlocks > 0 && w.gen == gen {
 			w.updateShapesOnFaces(x1, y1, z1, x2, y2, z2)
 		}
-		if len(gone) == 0 {
+		if len(gone) == 0 || w.gen != gen {
 			return
 		}
 		goneAt := make(map[sectionKey]bool, len(gone))
@@ -564,7 +592,7 @@ func (w *World) ClearBox(x1, y1, z1, x2, y2, z2 int) {
 			}
 		}
 	})
-	if len(gone) > 0 && len(w.s.players) > 0 {
+	if len(gone) > 0 && len(w.s.players) > 0 && w.gen == gen {
 		// their light changed too, which only a chunk packet carries
 		around := map[chunkPos]bool{}
 		for _, g := range gone {
@@ -597,14 +625,60 @@ func (w *World) resendChunks(chunks map[chunkPos]bool) {
 }
 
 // updateShapesOnFaces derives again the shapes of the blocks next to the faces of a box.
+// Only the columns of chunks next to a chunk with blocks are gone over, since a position with
+// no chunk around it has nothing to derive; the order is the same as going over the whole box.
 func (w *World) updateShapesOnFaces(x1, y1, z1, x2, y2, z2 int) {
-	for x := x1; x <= x2; x++ {
-		for y := y1; y <= y2; y++ {
-			for z := z1; z <= z2; z++ {
-				if x == x1 || x == x2 || y == y1 || y == y2 || z == z1 || z == z2 {
-					w.updateShapesAround(x, y, z)
-				} else {
-					z = z2 - 1 // skip to the far face
+	cx1, cx2, cz1, cz2 := floorDiv16(x1), floorDiv16(x2), floorDiv16(z1), floorDiv16(z2)
+	cols := map[int32][]int32{} // chunk x -> chunk z of the columns to go over
+	seen := map[chunkPos]bool{}
+	mark := func(pos chunkPos) {
+		for dx := int32(-1); dx <= 1; dx++ {
+			for dz := int32(-1); dz <= 1; dz++ {
+				c := chunkPos{pos.x + dx, pos.z + dz}
+				if c.x < cx1 || c.x > cx2 || c.z < cz1 || c.z > cz2 || seen[c] {
+					continue
+				}
+				seen[c] = true
+				cols[c.x] = append(cols[c.x], c.z)
+			}
+		}
+	}
+	if area := (int64(cx2) - int64(cx1) + 3) * (int64(cz2) - int64(cz1) + 3); area > int64(len(w.chunks)) {
+		for pos := range w.chunks {
+			if pos.x >= cx1-1 && pos.x <= cx2+1 && pos.z >= cz1-1 && pos.z <= cz2+1 {
+				mark(pos)
+			}
+		}
+	} else {
+		for cx := cx1 - 1; cx <= cx2+1; cx++ {
+			for cz := cz1 - 1; cz <= cz2+1; cz++ {
+				if w.chunks[chunkPos{cx, cz}] != nil {
+					mark(chunkPos{cx, cz})
+				}
+			}
+		}
+	}
+	xs := make([]int32, 0, len(cols))
+	for cx, czs := range cols {
+		xs = append(xs, cx)
+		slices.Sort(czs)
+	}
+	slices.Sort(xs)
+	for _, cx := range xs {
+		for x := max(x1, int(cx)*16); x <= min(x2, int(cx)*16+15); x++ {
+			for y := y1; y <= y2; y++ {
+				onFace := x == x1 || x == x2 || y == y1 || y == y2
+				for _, cz := range cols[cx] {
+					lo, hi := max(z1, int(cz)*16), min(z2, int(cz)*16+15)
+					for z := lo; z <= hi; z++ {
+						if onFace || z == z1 || z == z2 {
+							w.updateShapesAround(x, y, z)
+						} else if z2 <= hi {
+							z = z2 - 1 // skip to the far face
+						} else {
+							break
+						}
+					}
 				}
 			}
 		}

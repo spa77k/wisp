@@ -203,9 +203,11 @@ func (v *version) entityMetaField(entity, field string) (byte, int32) {
 	panic("entity metadata " + v.name + " " + entity + "." + field)
 }
 
-// metaPacket builds Set Entity Data with the entity's values. It is nil when there is nothing
-// to send (every value at its default).
-func (e *Entity) metaPacket(v *version) []byte {
+// metaPacket builds Set Entity Data with the entity's values. A spawned entity starts with the
+// vanilla defaults, so the first packet (full false) leaves out the values at their default and
+// is nil when there is nothing to send. An update (full true) writes every value, so one that was
+// set back to its default reaches the players that already have the entity.
+func (e *Entity) metaPacket(v *version, full bool) []byte {
 	w := startPacket(v.playID("minecraft:set_entity_data"))
 	w.varint(e.eid)
 	n := 0
@@ -221,31 +223,32 @@ func (e *Entity) metaPacket(v *version) []byte {
 		flags |= 0x40
 	}
 	id := string(e.kind)
-	if flags != 0 {
+	if full || flags != 0 {
 		entityMeta(w, v, id, "DATA_SHARED_FLAGS_ID")
 		w.u8(flags)
 		n++
 	}
-	if e.name != nil {
+	if full || e.name != nil {
 		entityMeta(w, v, id, "DATA_CUSTOM_NAME")
-		w.bool(true)
-		w.component(e.name)
+		w.bool(e.name != nil)
+		if e.name != nil {
+			w.component(e.name)
+		}
 		n++
 	}
-	if e.nameVisible {
-		entityMeta(w, v, id, "DATA_CUSTOM_NAME_VISIBLE")
-		w.bool(true)
-		n++
-	}
-	if e.silent {
-		entityMeta(w, v, id, "DATA_SILENT")
-		w.bool(true)
-		n++
-	}
-	if e.noGravity {
-		entityMeta(w, v, id, "DATA_NO_GRAVITY")
-		w.bool(true)
-		n++
+	for _, f := range [...]struct {
+		field string
+		on    bool
+	}{
+		{"DATA_CUSTOM_NAME_VISIBLE", e.nameVisible},
+		{"DATA_SILENT", e.silent},
+		{"DATA_NO_GRAVITY", e.noGravity},
+	} {
+		if full || f.on {
+			entityMeta(w, v, id, f.field)
+			w.bool(f.on)
+			n++
+		}
 	}
 
 	switch e.kind {
@@ -263,13 +266,13 @@ func (e *Entity) metaPacket(v *version) []byte {
 		if e.marker {
 			f |= 0x10
 		}
-		if f != 0 {
+		if full || f != 0 {
 			entityMeta(w, v, id, "DATA_CLIENT_FLAGS")
 			w.u8(f)
 			n++
 		}
 	case KindItem:
-		if !e.item.IsEmpty() {
+		if full || !e.item.IsEmpty() {
 			entityMeta(w, v, id, "DATA_ITEM")
 			v.writeItem(w, e.item)
 			n++
@@ -285,30 +288,39 @@ func (e *Entity) metaPacket(v *version) []byte {
 		e.writeFireworkItem(v, w)
 		n++
 	case KindInteraction:
-		if e.width > 0 {
+		if full || e.width > 0 {
+			// 0 is the default size, vanilla's 1 by 1
+			width, height := e.width, e.height
+			if width <= 0 {
+				width, height = 1, 1
+			}
 			entityMeta(w, v, id, "DATA_WIDTH_ID")
-			w.f32(e.width)
+			w.f32(width)
 			entityMeta(w, v, id, "DATA_HEIGHT_ID")
-			w.f32(e.height)
+			w.f32(height)
 			n += 2
 		}
 	case KindBlockDisplay:
 		entityMeta(w, v, id, "DATA_BLOCK_STATE_ID")
 		w.varint(int32(v.block(e.block)))
 		n++
-		e.writeDisplayScale(v, w, &n)
+		e.writeDisplayScale(v, w, &n, full)
 	case KindItemDisplay:
 		entityMeta(w, v, id, "DATA_ITEM_STACK_ID")
 		v.writeItem(w, e.item)
 		n++
-		e.writeDisplayScale(v, w, &n)
+		e.writeDisplayScale(v, w, &n, full)
 	case KindTextDisplay:
-		if e.text != nil {
+		if full || e.text != nil {
+			text := e.text
+			if text == nil {
+				text = Text("")
+			}
 			entityMeta(w, v, id, "DATA_TEXT_ID")
-			w.component(e.text)
+			w.component(text)
 			n++
 		}
-		e.writeDisplayScale(v, w, &n)
+		e.writeDisplayScale(v, w, &n, full)
 	}
 
 	if n == 0 {
@@ -319,13 +331,14 @@ func (e *Entity) metaPacket(v *version) []byte {
 	return w.endPacket()
 }
 
-// writeDisplayScale adds the Display scale (DATA_SCALE_ID) when it is not 1.
-func (e *Entity) writeDisplayScale(v *version, w *writer, n *int) {
+// writeDisplayScale adds the Display scale (DATA_SCALE_ID), which is left out when it is 1
+// unless full is set.
+func (e *Entity) writeDisplayScale(v *version, w *writer, n *int, full bool) {
 	s := e.scale
 	if s == 0 {
 		s = 1
 	}
-	if s == 1 {
+	if s == 1 && !full {
 		return
 	}
 	entityMeta(w, v, string(e.kind), "DATA_SCALE_ID")
@@ -343,11 +356,14 @@ func (e *Entity) sendToSeen(build func(v *version) []byte) {
 	}
 }
 
-// sendMeta sends the entity's current metadata to every player that has it.
-func (e *Entity) sendMeta() { e.sendToSeen(e.metaPacket) }
+// sendMeta sends all of the entity's current metadata to every player that has it.
+func (e *Entity) sendMeta() { e.sendToSeen(e.fullMetaPacket) }
 
+func (e *Entity) fullMetaPacket(v *version) []byte { return e.metaPacket(v, true) }
+
+// sendMetaTo sends the metadata of a newly shown entity: the values that are not the default.
 func (e *Entity) sendMetaTo(p *Player) {
-	if pkt := e.metaPacket(p.ver); pkt != nil {
+	if pkt := e.metaPacket(p.ver, false); pkt != nil {
 		p.conn.send(pkt)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -84,6 +85,9 @@ type Server struct {
 	autoSave bool
 	tasks    []*Task
 
+	inited     []Module // the modules whose Init succeeded, in order
+	catchPanic bool     // recover from panics in the game loop and commands (set by Run)
+
 	mu        sync.Mutex
 	listeners []io.Closer
 	stopOnce  sync.Once
@@ -132,11 +136,13 @@ func (s *Server) Use(mods ...Module) { s.modules = append(s.modules, mods...) }
 
 // Run initializes the modules, listens and runs the game loop until Stop is called.
 func (s *Server) Run() error {
+	s.catchPanic = true
 	if err := s.initModules(); err != nil {
 		return err
 	}
 	ln, err := net.Listen("tcp", s.cfg.Addr)
 	if err != nil {
+		s.stopInited()
 		return err
 	}
 	s.addListener(ln)
@@ -151,7 +157,8 @@ func (s *Server) Run() error {
 	if s.cfg.RCONPassword != "" {
 		rl, err := net.Listen("tcp", s.cfg.RCONAddr)
 		if err != nil {
-			ln.Close()
+			s.closeListeners()
+			s.stopInited()
 			return fmt.Errorf("rcon: %w", err)
 		}
 		s.addListener(rl)
@@ -167,13 +174,17 @@ func (s *Server) Run() error {
 	return nil
 }
 
+// initModules initializes the modules in order. When one fails, those already initialized
+// are stopped again.
 func (s *Server) initModules() error {
 	names := make([]string, 0, len(s.modules))
 	for _, m := range s.modules {
 		if i, ok := m.(Initializer); ok {
 			if err := i.Init(s); err != nil {
+				s.stopInited()
 				return fmt.Errorf("module %s: %w", m.Name(), err)
 			}
+			s.inited = append(s.inited, m)
 		}
 		names = append(names, m.Name())
 	}
@@ -181,6 +192,35 @@ func (s *Server) initModules() error {
 		s.log.Infof("Modules: %s", strings.Join(names, ", "))
 	}
 	return nil
+}
+
+// stopInited stops the initialized modules, last first, when Run fails before the game loop
+// starts (the loop stops them itself in shutdown).
+func (s *Server) stopInited() {
+	for i := len(s.inited) - 1; i >= 0; i-- {
+		if h, ok := s.inited[i].(StopHandler); ok {
+			h.OnStop()
+		}
+	}
+	s.inited = nil
+}
+
+// safeCall runs fn, part of the game loop or a command. Once the server runs for real, a
+// panic in it is logged with its stack and the loop goes on; on test servers it is not
+// caught, so tests see it. It reports whether fn returned normally.
+func (s *Server) safeCall(where string, fn func()) (ok bool) {
+	if !s.catchPanic {
+		fn()
+		return true
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			s.log.Warnf("panic in %s: %v\n%s", where, r, debug.Stack())
+			ok = false
+		}
+	}()
+	fn()
+	return true
 }
 
 func (s *Server) addListener(c io.Closer) {
@@ -199,14 +239,22 @@ func (s *Server) closeListeners() {
 }
 
 func (s *Server) accept(ln net.Listener) {
+	var delay time.Duration
 	for {
 		nc, err := ln.Accept()
 		if err != nil {
-			if !errors.Is(err, net.ErrClosed) {
-				s.log.Warnf("accept: %v", err)
+			if errors.Is(err, net.ErrClosed) || s.stopping() {
+				return
 			}
-			return
+			// e.g. too many open files: wait and try again rather than stop accepting
+			delay = acceptBackoff(delay)
+			s.log.Warnf("accept: %v (retrying in %v)", err, delay)
+			if !s.sleep(delay) {
+				return
+			}
+			continue
 		}
+		delay = 0
 		if int(s.conns.Add(1)) > s.cfg.MaxConnections {
 			s.conns.Add(-1)
 			nc.Close()
@@ -216,6 +264,26 @@ func (s *Server) accept(ln net.Listener) {
 			defer s.conns.Add(-1)
 			s.handleConn(nc)
 		}()
+	}
+}
+
+// acceptBackoff returns how long to wait after a failed Accept: 5ms, doubling up to a second.
+func acceptBackoff(d time.Duration) time.Duration {
+	if d == 0 {
+		return 5 * time.Millisecond
+	}
+	return min(2*d, time.Second)
+}
+
+// sleep waits for d, or returns false as soon as the server is stopping.
+func (s *Server) sleep(d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-s.stopCh:
+		return false
 	}
 }
 

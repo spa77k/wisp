@@ -29,11 +29,21 @@ const (
 
 func (s *Server) serveRCON(ln net.Listener) {
 	sem := make(chan struct{}, rconMaxClients)
+	var delay time.Duration
 	for {
 		nc, err := ln.Accept()
 		if err != nil {
-			return
+			if errors.Is(err, net.ErrClosed) || s.stopping() {
+				return
+			}
+			delay = acceptBackoff(delay)
+			s.log.Warnf("rcon accept: %v (retrying in %v)", err, delay)
+			if !s.sleep(delay) {
+				return
+			}
+			continue
 		}
+		delay = 0
 		select {
 		case sem <- struct{}{}:
 		default:
@@ -87,6 +97,12 @@ func (s *Server) rconSession(nc net.Conn) {
 				if out == "" {
 					break
 				}
+			}
+		case typ == rconResponse && authed:
+			// Clients send an empty response packet after a command and read until it comes
+			// back, so they know where a reply split into several packets ends (as mcrcon does).
+			if err := writeRCON(nc, id, rconResponse, ""); err != nil {
+				return
 			}
 		default:
 			writeRCON(nc, -1, rconAuthReply, "")

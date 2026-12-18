@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -182,6 +183,81 @@ func TestModuleEnableDisable(t *testing.T) {
 	}
 }
 
+// MODULES only overrides the modules at startup: CLI edits must keep what wisp.json lists.
+func TestModuleCommandsIgnoreModulesEnv(t *testing.T) {
+	clearEnv(t)
+	path := filepath.Join(t.TempDir(), "wisp.json")
+	if err := os.WriteFile(path, []byte(`{"modules": {"testdefault": {}, "testmod": {"greeting": "yo"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MODULES", "testdefault")
+	var buf bytes.Buffer
+	if err := runModuleCommand(path, []string{"enable", "testdefault"}, &buf); err != nil {
+		t.Fatal(err)
+	}
+	if err := runModuleCommand(path, []string{"disable", "testdefault"}, &buf); err != nil {
+		t.Fatal(err)
+	}
+	fc, err := loadFileConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, ok := (*fc.Modules)["testmod"]; !ok || s["greeting"] != "yo" {
+		t.Fatalf("disable with MODULES dropped testmod: %+v", fc.Modules)
+	}
+	if err := runModuleCommand(path, []string{"enable", "testdefault"}, &buf); err != nil {
+		t.Fatal(err)
+	}
+	if err := runModuleCommand(path, []string{"remove", "testdefault"}, &buf); err != nil {
+		t.Fatal(err)
+	}
+	fc, _ = loadFileConfig(path)
+	if s, ok := (*fc.Modules)["testmod"]; !ok || s["greeting"] != "yo" || len(*fc.Modules) != 1 {
+		t.Fatalf("remove with MODULES changed other modules: %+v", fc.Modules)
+	}
+	// Startup still follows MODULES.
+	rt, err := buildRuntime(fc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names := moduleNames(rt.modules); len(names) != 1 || names[0] != "testdefault" {
+		t.Fatalf("startup modules with MODULES = %v", names)
+	}
+}
+
+func TestSaveFileConfigLeavesNoTempFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "wisp.json")
+	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	port := 25570
+	if err := saveFileConfig(path, &FileConfig{Port: &port}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "wisp.json" {
+		t.Fatalf("directory after save = %v", entries)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o644 {
+		t.Fatalf("mode = %v", info.Mode().Perm())
+	}
+	fc, err := loadFileConfig(path)
+	if err != nil || fc.Port == nil || *fc.Port != port {
+		t.Fatalf("saved config = %+v, %v", fc, err)
+	}
+	if err := saveFileConfig(filepath.Join(dir, "missing", "wisp.json"), fc); err == nil {
+		t.Fatal("saved into a missing directory")
+	}
+}
+
 func TestModuleAddRemoveExternal(t *testing.T) {
 	clearEnv(t)
 	path := filepath.Join(t.TempDir(), "wisp.json")
@@ -234,19 +310,23 @@ func TestModuleAddRemoveExternal(t *testing.T) {
 }
 
 func TestBuildMainSource(t *testing.T) {
-	src := buildMainSource([]string{"example.com/a", "example.com/a", "example.com/b"})
+	src := buildMainSource([]string{"example.com/a", "example.com/a", "example.com/b", "example.com/c@v1.2.3", "example.com/c"})
 	for _, want := range []string{
 		`"github.com/spa77k/wisp/launcher"`,
 		`_ "example.com/a"`,
 		`_ "example.com/b"`,
+		`_ "example.com/c"`,
 		"func main() { launcher.Main() }",
 	} {
 		if !strings.Contains(src, want) {
 			t.Fatalf("source missing %s:\n%s", want, src)
 		}
 	}
-	if strings.Count(src, `"example.com/a"`) != 1 {
+	if strings.Count(src, `"example.com/a"`) != 1 || strings.Count(src, `"example.com/c"`) != 1 {
 		t.Fatalf("duplicate import kept:\n%s", src)
+	}
+	if strings.Contains(src, "@") {
+		t.Fatalf("version left in an import path:\n%s", src)
 	}
 }
 
@@ -302,6 +382,44 @@ func TestRunBuildStandaloneUsesGo(t *testing.T) {
 	err = runBuild(filepath.Join(dir, "wisp.json"), nil, &buf)
 	if err == nil || !strings.Contains(err.Error(), "go mod") {
 		t.Fatalf("build without go = %v", err)
+	}
+}
+
+// go get receives the external module with its version; only the import drops it.
+func TestRunBuildPassesVersionToGoGet(t *testing.T) {
+	t.Setenv("WISP_CONFIG", "")
+	bin := t.TempDir()
+	log := filepath.Join(bin, "go.log")
+	script := "#!/bin/sh\necho \"$@\" >> " + strconv.Quote(log) + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	dir := t.TempDir()
+	old, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(old)
+	if err := os.WriteFile("go.mod", []byte("module github.com/spa77k/wisp\n\ngo 1.27\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("wisp.json", []byte(`{"externalModules": ["example.com/c@v1.2.3"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := runBuild(filepath.Join(dir, "wisp.json"), nil, &buf); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "get example.com/c@v1.2.3\n") {
+		t.Fatalf("go calls:\n%s", data)
 	}
 }
 

@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"math"
 	"math/bits"
 )
 
@@ -49,7 +50,7 @@ func (v *version) playLoginPacket(eid int32, maxPlayers, viewDistance int, mode 
 func (v *version) spawnPositionPacket(l Location) []byte {
 	return buildPacket(v.playID("minecraft:set_default_spawn_position"), func(w *writer) {
 		w.str("minecraft:overworld")
-		w.position(int(l.X), int(l.Y), int(l.Z))
+		w.position(int(math.Floor(l.X)), int(math.Floor(l.Y)), int(math.Floor(l.Z)))
 		w.f32(l.Yaw)
 		w.f32(l.Pitch)
 	})

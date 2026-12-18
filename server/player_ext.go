@@ -1,5 +1,7 @@
 package server
 
+import "math"
+
 // Player state and effects beyond movement and chat: health, hunger, potion effects,
 // attributes, titles, boss bars, sounds, particles, scoreboards, visibility and resource packs.
 //
@@ -30,7 +32,8 @@ type playerState struct {
 	hidden           map[int32]bool // players this player cannot see
 	bossBars         map[*BossBar]bool
 	sidebar          *sidebarState
-	teams            map[string]*Team // the teams this player's client knows
+	teams            map[string]*Team  // the teams this player's client knows
+	teamOf           map[string]string // member -> the team it is in on this player's client
 	belowName        *belowNameState
 	cameraEID        int32   // 0 when the camera is the player
 	usingSince       int64   // tick the player started using an item (bow, food), 0 when not using
@@ -74,12 +77,18 @@ func (p *Player) MaxHealth() float32 { return p.maxHealth }
 // SetHealth sets the health, clamped to 0-MaxHealth. Setting 0 does not kill the player;
 // modules handle death (see Player.ShowDeathScreen and Player.Respawn).
 func (p *Player) SetHealth(h float32) {
+	if isNaN32(h) {
+		return
+	}
 	p.health = min(max(h, 0), p.maxHealth)
 	p.sendHealth()
 }
 
 // SetMaxHealth changes the maximum health (the max_health attribute).
 func (p *Player) SetMaxHealth(h float32) {
+	if !finite32(h) {
+		return
+	}
 	if h < 1 {
 		h = 1
 	}
@@ -95,12 +104,18 @@ func (p *Player) Food() int { return p.food }
 
 // SetFood sets the hunger level and saturation.
 func (p *Player) SetFood(food int, saturation float32) {
+	if !finite32(saturation) {
+		saturation = p.saturation
+	}
 	p.food, p.saturation = min(max(food, 0), 20), saturation
 	p.sendHealth()
 }
 
 // SetExperience sets the level number and the bar (0-1) shown above the hotbar.
 func (p *Player) SetExperience(level int, bar float32) {
+	if isNaN32(bar) {
+		bar = p.xpBar
+	}
 	p.xpLevel, p.xpBar = level, min(max(bar, 0), 1)
 	p.sendExperience()
 }
@@ -109,9 +124,19 @@ func (p *Player) SetExperience(level int, bar float32) {
 // source, when not nil, is the attacker shown in the hurt animation. It returns the new health.
 // It does not apply armor, knockback or death: modules do.
 func (p *Player) Damage(amount float32, source *Player) float32 {
+	if isNaN32(amount) {
+		return p.health
+	}
 	p.SetHealth(p.health - amount)
 	p.sendHurt(source)
 	return p.health
+}
+
+func isNaN32(f float32) bool { return math.IsNaN(float64(f)) }
+
+// finite32 reports whether f is neither NaN nor infinite.
+func finite32(f float32) bool {
+	return !math.IsNaN(float64(f)) && !math.IsInf(float64(f), 0)
 }
 
 // ShowDeathScreen shows the "You died!" screen with a message. The player stays until Respawn.
@@ -416,7 +441,10 @@ func (s *Server) forgetPlayer(p *Player) {
 	for _, o := range s.players {
 		delete(o.hidden, p.eid)
 		if o.belowName != nil {
-			delete(o.belowName.scores, p.name)
+			if _, ok := o.belowName.scores[p.name]; ok {
+				delete(o.belowName.scores, p.name)
+				o.sendBelowNameReset(p.name)
+			}
 		}
 	}
 	for _, e := range s.world.entities {
@@ -543,7 +571,7 @@ func NewBossBar(title Component, progress float32, color, style string) *BossBar
 
 // AddPlayer shows the bar to a player.
 func (b *BossBar) AddPlayer(p *Player) {
-	if b.players[p] {
+	if !p.online || b.players[p] {
 		return
 	}
 	b.players[p] = true
@@ -693,16 +721,23 @@ func (p *Player) ClearTeams() {
 
 // RemoveTeam removes a team from this player's client.
 func (p *Player) RemoveTeam(name string) {
-	if _, ok := p.teams[name]; !ok {
+	t, ok := p.teams[name]
+	if !ok {
 		return
+	}
+	for _, m := range t.Members {
+		if p.teamOf[m] == name {
+			delete(p.teamOf, m)
+		}
 	}
 	delete(p.teams, name)
 	p.sendTeamRemove(name)
 }
 
 type belowNameState struct {
-	title  Component
-	scores map[string]int
+	title   Component
+	scores  map[string]int
+	created bool // the objective was sent to the client
 }
 
 // SetBelowName shows a number below the name tags of other players on this player's client,
@@ -724,7 +759,10 @@ func (p *Player) SetBelowName(title Component) {
 
 // SetBelowNameScore sets the number shown below holder's name on this player's client.
 func (p *Player) SetBelowNameScore(holder string, value int) {
-	if p.belowName == nil || p.belowName.scores[holder] == value {
+	if p.belowName == nil {
+		return
+	}
+	if prev, ok := p.belowName.scores[holder]; ok && prev == value {
 		return
 	}
 	p.belowName.scores[holder] = value

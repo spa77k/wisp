@@ -20,11 +20,14 @@ func buildMainSource(external []string) string {
 	sb.WriteString("\t\"github.com/spa77k/wisp/launcher\"\n")
 	seen := map[string]bool{wispModulePath + "/launcher": true}
 	for _, imp := range external {
-		if seen[imp] {
+		// A module may carry a version for go get (example.com/m@v1.2.3); the import
+		// path is the part before "@".
+		impPath, _, _ := strings.Cut(imp, "@")
+		if seen[impPath] {
 			continue
 		}
-		seen[imp] = true
-		fmt.Fprintf(&sb, "\t_ %s\n", strconv.Quote(imp))
+		seen[impPath] = true
+		fmt.Fprintf(&sb, "\t_ %s\n", strconv.Quote(impPath))
 	}
 	sb.WriteString(")\n\nfunc main() { launcher.Main() }\n")
 	return sb.String()

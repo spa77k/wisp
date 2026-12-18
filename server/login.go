@@ -30,7 +30,7 @@ func (s *Server) handleConn(nc net.Conn) {
 	v := versionFor(protocol)
 	switch next {
 	case 1:
-		s.handleStatus(c)
+		s.handleStatus(c, protocol)
 	case 2:
 		if v == nil {
 			// Same wording as vanilla: the client is too old, or newer than the server.
@@ -58,7 +58,9 @@ type statusResponse struct {
 	EnforcesSecureChat bool      `json:"enforcesSecureChat"`
 }
 
-func (s *Server) handleStatus(c *Conn) {
+// handleStatus answers a server list ping. A client of a supported version is told its own
+// protocol, so it does not show the server as incompatible.
+func (s *Server) handleStatus(c *Conn, protocol int32) {
 	if _, _, err := c.readPacket(); err != nil { // status request
 		return
 	}
@@ -66,6 +68,9 @@ func (s *Server) handleStatus(c *Conn) {
 	var resp statusResponse
 	resp.Version.Name = VersionRange
 	resp.Version.Protocol = ProtocolVersion
+	if versionFor(protocol) != nil {
+		resp.Version.Protocol = int(protocol)
+	}
 	resp.Players.Max = s.cfg.MaxPlayers
 	resp.Players.Online = int(s.online.Load())
 	resp.Description = Text(s.cfg.MOTD)
@@ -187,7 +192,9 @@ func (s *Server) handleLogin(c *Conn, v *version) {
 	p := &Player{s: s, eid: s.eid.Add(1), uuid: prof.uuid, name: prof.name, props: prof.props, addr: addr, conn: c, ver: v}
 	c.onFull = func() { s.log.Warnf("%s: send queue overflowed, disconnecting", p.name) }
 	c.trail.start()
-	s.postFrom(event{kind: evJoin, p: p})
+	if !s.postFrom(event{kind: evJoin, p: p}) {
+		return // the server has stopped
+	}
 	s.readPlay(p)
 	s.postFrom(event{kind: evQuit, p: p})
 }
@@ -222,7 +229,7 @@ func (s *Server) readPlay(p *Player) {
 	for {
 		id, data, err := c.readPacket()
 		if err != nil {
-			if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) && p.online {
+			if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) && p.onlineFlag.Load() {
 				s.log.Warnf("%s: read error: %v", p.name, err)
 			}
 			return

@@ -199,6 +199,9 @@ type Inventory struct {
 
 	dragMode  int8  // the drag in progress: 0 none, 1 left, 2 right, 3 middle
 	dragSlots []int // the window slots the drag has passed over
+
+	clicking bool         // a click is being applied
+	changes  []menuChange // the menu slots it changed, told to OnChange when it is done
 }
 
 // Item returns the stack in a slot (see the Slot constants).
@@ -373,6 +376,9 @@ type Menu struct {
 // OpenMenu shows a menu to the player, closing any open one (without calling its OnClose).
 // Changing m.Items afterwards has no effect until Player.UpdateMenu is called.
 func (p *Player) OpenMenu(m *Menu) {
+	if !p.online {
+		return
+	}
 	if m.Rows < 1 {
 		m.Rows = 1
 	}

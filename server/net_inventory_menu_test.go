@@ -679,3 +679,102 @@ func TestInventoryShiftClick(t *testing.T) {
 		t.Fatalf("taking off: worn %v, slot 9 %v", p.inv.Item(SlotBoots), p.inv.Item(9))
 	}
 }
+
+// TestStorageMenuChangeAfterClick tells OnChange about a change once the whole click is done,
+// with the cursor already holding what was taken.
+func TestStorageMenuChangeAfterClick(t *testing.T) {
+	s := newTestServer(t, Config{})
+	p := addPlayer(s, "Taker")
+	var seen []int
+	m := &Menu{Title: Text("Chest"), Rows: 1, Storage: true, Items: []ItemStack{NewItem("stone", 10), NewItem("stone", 10)}}
+	m.OnChange = func(p *Player, slot int, before, after ItemStack) {
+		seen = append(seen, p.inv.cursor.Count)
+	}
+	p.OpenMenu(m)
+	p.containerClicked(clickPacket{windowID: int32(p.windowID), slot: 0, button: 0, mode: clickPickup})
+	if len(seen) != 1 || seen[0] != 10 {
+		t.Fatalf("cursor seen by OnChange %v", seen)
+	}
+	// a double click changes several slots, each told after the cursor holds them all
+	seen = nil
+	p.containerClicked(clickPacket{windowID: int32(p.windowID), slot: 0, button: 0, mode: clickPickupAll})
+	if len(seen) != 1 || seen[0] != 20 {
+		t.Fatalf("cursor seen by OnChange after a double click %v", seen)
+	}
+	// outside a click OnChange is told at once
+	seen = nil
+	p.setWindowStack(1, NewItem("dirt", 1))
+	if len(seen) != 1 || p.inv.clicking || len(p.inv.changes) != 0 {
+		t.Fatalf("change outside a click: %v", seen)
+	}
+}
+
+// menuOpener opens a menu while asked about a click.
+type menuOpener struct{ m *Menu }
+
+func (*menuOpener) Name() string { return "menu-opener" }
+
+func (o *menuOpener) OnInventoryClick(p *Player, click InventoryClick) bool {
+	p.OpenMenu(o.m)
+	return true
+}
+
+// TestInventoryClickOutside drops the cursor when a click outside the window is allowed, and
+// applies nothing when the handler opened a menu.
+func TestInventoryClickOutside(t *testing.T) {
+	s := newTestServer(t, Config{})
+	p := addPlayer(s, "Dropper")
+	s.Use(&clickAllower{})
+	p.inv.cursor = NewItem("stone", 3)
+	before := len(s.world.entities)
+	p.containerClicked(clickPacket{slot: -999, button: 0, mode: clickPickup})
+	if !p.inv.cursor.IsEmpty() || len(s.world.entities) != before+1 {
+		t.Fatalf("cursor %v, entities %d", p.inv.cursor, len(s.world.entities))
+	}
+
+	s2 := newTestServer(t, Config{})
+	q := addPlayer(s2, "Opened")
+	m := &Menu{Title: Text("Chest"), Rows: 1, Storage: true, Items: []ItemStack{NewItem("dirt", 1)}}
+	s2.Use(&menuOpener{m: m})
+	q.inv.SetItem(9, NewItem("stone", 5))
+	q.containerClicked(clickPacket{slot: inventorySlot0(9), button: 0, mode: clickPickup})
+	if q.inv.Item(9).Count != 5 || !q.inv.cursor.IsEmpty() || m.Items[0].Count != 1 {
+		t.Fatalf("after the menu opened: slot %v, cursor %v, menu %v", q.inv.Item(9), q.inv.cursor, m.Items[0])
+	}
+}
+
+// TestCreativeMiddleDrag copies the stack only into slots that are empty or hold the same item.
+func TestCreativeMiddleDrag(t *testing.T) {
+	s := newTestServer(t, Config{})
+	p := addPlayer(s, "Copier")
+	p.mode = Creative
+	m := &Menu{Title: Text("Chest"), Rows: 1, Storage: true, Items: []ItemStack{NewItem("dirt", 2), {}, NewItem("stone", 3)}}
+	p.OpenMenu(m)
+	p.inv.cursor = NewItem("stone", 1)
+	drag := func(button, slot int) {
+		p.containerClicked(clickPacket{windowID: int32(p.windowID), slot: slot, button: button, mode: clickQuickCraft})
+	}
+	drag(dragMiddleStart, -1)
+	drag(dragMiddleAdd, 0)
+	drag(dragMiddleAdd, 1)
+	drag(dragMiddleAdd, 2)
+	drag(dragMiddleEnd, 0)
+	if m.Items[0].Type.Name() != "dirt" || m.Items[0].Count != 2 {
+		t.Fatalf("slot of another item: %v", m.Items[0])
+	}
+	if m.Items[1].Count != 64 || m.Items[2].Count != 64 {
+		t.Fatalf("copies: %v %v", m.Items[1], m.Items[2])
+	}
+}
+
+// TestOpenMenuOffline opens nothing for a player who has left.
+func TestOpenMenuOffline(t *testing.T) {
+	s := newTestServer(t, Config{})
+	p := testPlayer(s, defaultVersion, "Gone")
+	p.online = false
+	m := &Menu{Title: Text("Chest"), Rows: 1}
+	p.OpenMenu(m)
+	if p.menu != nil || len(m.Viewers()) != 0 || len(take(t, p.conn)) != 0 {
+		t.Fatal("a menu was opened for a player who left")
+	}
+}

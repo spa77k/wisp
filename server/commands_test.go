@@ -198,3 +198,26 @@ func TestPrivateMessageHandlerBlocks(t *testing.T) {
 		t.Fatalf("blocked message echoed: %q", got)
 	}
 }
+
+// TestTeleportRelativeIsPerPlayer checks /tp <targets> with ~ moves each player from where
+// that player is.
+func TestTeleportRelativeIsPerPlayer(t *testing.T) {
+	s := newTestServer(t, Config{})
+	a := addPlayer(s, "A")
+	b := addPlayer(s, "B")
+	a.Teleport(Location{X: 10, Y: 70, Z: 10})
+	b.Teleport(Location{X: -20, Y: 80, Z: 5})
+	console(s, "tp @a ~1 ~ ~-2")
+	if l := a.Location(); l.X != 11 || l.Y != 70 || l.Z != 8 {
+		t.Fatalf("A went to %+v", l)
+	}
+	if l := b.Location(); l.X != -19 || l.Y != 80 || l.Z != 3 {
+		t.Fatalf("B went to %+v", l)
+	}
+	if got := console(s, "tp @a ~ ~x 0"); len(got) != 1 || !strings.HasPrefix(got[0], "Usage") {
+		t.Fatalf("bad coordinates replied %q", got)
+	}
+	if l := a.Location(); l.X != 11 {
+		t.Fatal("a bad /tp moved a player")
+	}
+}

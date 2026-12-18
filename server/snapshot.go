@@ -82,7 +82,7 @@ func (w *World) Snapshot() WorldSnapshot {
 		}
 		sortBlockPos(pos)
 		for _, p := range pos {
-			snap.Signs = append(snap.Signs, SavedSign{X: p.x, Y: p.y, Z: p.z, Sign: *w.signs[p]})
+			snap.Signs = append(snap.Signs, SavedSign{X: p.x, Y: p.y, Z: p.z, Sign: cloneSign(*w.signs[p])})
 		}
 	}
 	return snap
@@ -109,7 +109,7 @@ func (w *World) Restore(snap WorldSnapshot) {
 		}
 	}
 	for _, s := range snap.Signs {
-		sg := s.Sign
+		sg := cloneSign(s.Sign)
 		w.signs[blockPos{s.X, s.Y, s.Z}] = &sg
 	}
 	if len(w.s.players) > 0 {
@@ -119,4 +119,13 @@ func (w *World) Restore(snap WorldSnapshot) {
 		}
 	}
 	w.s.fireWorldRestore()
+}
+
+// cloneSign returns a copy of a sign whose text shares nothing with the original.
+func cloneSign(s Sign) Sign {
+	for i := range s.Front {
+		s.Front[i] = cloneComponent(s.Front[i])
+		s.Back[i] = cloneComponent(s.Back[i])
+	}
+	return s
 }

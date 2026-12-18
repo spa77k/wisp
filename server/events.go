@@ -189,10 +189,14 @@ func (s *Server) firePlace(p *Player, x, y, z int, block BlockState, hand Hand) 
 			}
 		}
 	}
-	if !any || !allowed {
+	if !any || !allowed || y < worldMinY || y >= worldMinY+worldHeight {
 		return false
 	}
+	before := s.world.Block(x, y, z)
 	s.world.SetBlock(x, y, z, block)
+	if s.world.Block(x, y, z) == before {
+		return false // nothing was placed (an unloaded chunk), so nothing is used up
+	}
 	if p.mode != Creative {
 		slot := p.inv.held
 		if hand == OffHand {

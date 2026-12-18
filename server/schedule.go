@@ -55,7 +55,7 @@ func (s *Server) runTasks() {
 	s.tasks = keep
 	for _, t := range due {
 		if !t.canceled {
-			t.fn()
+			s.safeCall("scheduled task", t.fn)
 		}
 	}
 }

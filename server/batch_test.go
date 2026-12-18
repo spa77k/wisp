@@ -7,6 +7,7 @@ import (
 	"net"
 	"slices"
 	"testing"
+	"time"
 )
 
 // TestConnWrites writes queued packets in order, plain and encrypted, and sends a batch as
@@ -343,5 +344,68 @@ func TestSameComponent(t *testing.T) {
 	}
 	if n := testing.AllocsPerRun(100, func() { sameComponent(a, a) }); n != 0 {
 		t.Fatalf("%v allocations", n)
+	}
+}
+
+// restoreOnChange restores or clears the world while it is told about the first change.
+type restoreOnChange struct {
+	w       *World
+	restore bool
+	done    bool
+}
+
+func (*restoreOnChange) Name() string { return "restore-on-change" }
+
+func (m *restoreOnChange) OnBlockChange(x, y, z int, old, new BlockState) {
+	if m.done {
+		return
+	}
+	m.done = true
+	if m.restore {
+		m.w.Restore(WorldSnapshot{})
+	} else {
+		m.w.Fill(16, 64, 0, 40, 64, 40, Air) // lets the chunks the box goes on to go
+	}
+}
+
+// TestClearBoxChangedByHandler stops at a restore and skips chunks gone while a module was
+// told about a change.
+func TestClearBoxChangedByHandler(t *testing.T) {
+	for _, restore := range []bool{true, false} {
+		m := &restoreOnChange{restore: restore}
+		ts, err := NewTestServer(Config{ViewDistance: 2}, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := ts.World()
+		m.w = w
+		w.Fill(0, 64, 0, 40, 64, 40, MustBlock("stone"))
+		m.done = false
+		w.ClearBox(0, 64, 0, 40, 64, 40)
+		if !restore && w.Block(3, 64, 3) != Air {
+			t.Fatal("the box was not cleared")
+		}
+		if restore && len(w.chunks) != 0 {
+			t.Fatalf("%d chunks after the restore", len(w.chunks))
+		}
+	}
+}
+
+// TestClearBoxHuge clears a box far bigger than the world in reasonable time, deriving the
+// shapes next to it as a small box does.
+func TestClearBoxHuge(t *testing.T) {
+	ref, _ := clearWorld(t)
+	ref.World().ClearBox(-1, 0, -1, 47, 100, 40)
+	ts, _ := clearWorld(t)
+	start := time.Now()
+	ts.World().ClearBox(-50000, 0, -50000, 47, 100, 50000)
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("ClearBox took %v", d)
+	}
+	if a, b := fmt.Sprint(ts.World().Snapshot()), fmt.Sprint(ref.World().Snapshot()); a != b {
+		t.Fatalf("huge ClearBox left\n%s\nsmall one left\n%s", a, b)
+	}
+	if west, _ := ts.World().Block(48, 60, 5).Property("west"); west != "false" {
+		t.Fatal("the fence next to the box still joins it")
 	}
 }

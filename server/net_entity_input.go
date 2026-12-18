@@ -8,8 +8,13 @@ import "math"
 // hand, the position that was clicked and whether the player was sneaking, attack only the
 // entity id.
 
-// reach is how far a player can hit or use an entity (vanilla's 3 block interaction range).
-const reach = 3.0
+// reach is how far a player can hit or use an entity: vanilla's 3 block interaction range and
+// the 3 blocks the server allows on top (ServerGamePacketListenerImpl's isWithinRange buffer)
+// for the client's position being a little ahead or behind.
+const (
+	reach       = 3.0
+	reachMargin = 3.0
+)
 
 func init() {
 	onPlay("minecraft:attack", func(s *Server, p *Player, r *reader) {
@@ -42,7 +47,7 @@ func (s *Server) entityTarget(p *Player, id int32) (*Entity, *Player) {
 		return e, nil
 	}
 	if other := s.players[id]; other != nil && other != p {
-		if !canReach(p, other.BoundingBox()) {
+		if other.dead || other.mode == Spectator || !p.CanSee(other) || !canReach(p, other.BoundingBox()) {
 			return nil, nil
 		}
 		return nil, other
@@ -56,7 +61,8 @@ func canReach(p *Player, b Box) bool {
 	dx := math.Max(math.Max(b.MinX-eye.X, eye.X-b.MaxX), 0)
 	dy := math.Max(math.Max(b.MinY-eye.Y, eye.Y-b.MaxY), 0)
 	dz := math.Max(math.Max(b.MinZ-eye.Z, eye.Z-b.MaxZ), 0)
-	return dx*dx+dy*dy+dz*dz <= reach*reach
+	const r = reach + reachMargin
+	return dx*dx+dy*dy+dz*dz <= r*r
 }
 
 // attackEntity handles a left click on an entity or player.

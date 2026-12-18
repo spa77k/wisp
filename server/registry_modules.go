@@ -112,7 +112,7 @@ func RegisteredModule(name string) (Module, bool) {
 		return nil, false
 	}
 	m, err := r.factory(defaultSettings(r.info, nil))
-	if err != nil {
+	if err != nil || m == nil {
 		return nil, false
 	}
 	return m, true

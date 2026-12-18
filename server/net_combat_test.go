@@ -862,7 +862,7 @@ func TestPlaceRefusedWhenTaken(t *testing.T) {
 }
 
 func TestPlaceTurnedBlocks(t *testing.T) {
-	// logs follow the clicked face; stairs face the player and turn top or bottom
+	// logs follow the clicked face; stairs and slabs turn top or bottom
 	cases := []struct {
 		name   string
 		block  string
@@ -875,10 +875,25 @@ func TestPlaceTurnedBlocks(t *testing.T) {
 		{"log up", "oak_log", 1, 0, 0.5, "axis", "y"},
 		{"log east", "oak_log", 5, 0, 0.5, "axis", "x"},
 		{"log north", "oak_log", 2, 0, 0.5, "axis", "z"},
-		{"stairs top", "oak_stairs", 1, 0, 0.5, "half", "top"},
+		{"stairs on top", "oak_stairs", 1, 0, 0.9, "half", "bottom"},
+		{"stairs top", "oak_stairs", 3, 0, 0.7, "half", "top"},
 		{"stairs bottom", "oak_stairs", 3, 0, 0.2, "half", "bottom"},
-		{"stairs south", "oak_stairs", 3, 0, 0.2, "facing", "north"},
-		{"stairs west", "oak_stairs", 3, -90, 0.2, "facing", "west"},
+		{"stairs under a block", "oak_stairs", 0, 0, 0.2, "half", "top"},
+		{"slab under a block", "oak_slab", 0, 0, 0.2, "type", "top"},
+		{"slab on top", "oak_slab", 1, 0, 0.9, "type", "bottom"},
+		// stairs, doors and fence gates face the way the player looks
+		{"stairs south", "oak_stairs", 3, 0, 0.2, "facing", "south"},
+		{"stairs east", "oak_stairs", 3, -90, 0.2, "facing", "east"},
+		{"door north", "oak_door", 1, 180, 0.5, "facing", "north"},
+		{"fence gate west", "oak_fence_gate", 1, 90, 0.5, "facing", "west"},
+		// the others face the player
+		{"furnace north", "furnace", 1, 0, 0.5, "facing", "north"},
+		{"chest east", "chest", 1, 90, 0.5, "facing", "east"},
+		// the client adds up turns past ±180
+		{"stairs yaw 400", "oak_stairs", 1, 400, 0.5, "facing", "south"},
+		{"stairs yaw 450", "oak_stairs", 1, 450, 0.5, "facing", "west"},
+		{"stairs yaw -500", "oak_stairs", 1, -500, 0.5, "facing", "north"},
+		{"furnace yaw 450", "furnace", 1, 450, 0.5, "facing", "east"},
 		{"end rod", "end_rod", 4, 0, 0.5, "facing", "west"},
 	}
 	for _, c := range cases {
@@ -1018,5 +1033,115 @@ func TestUsingStopsWhenTheItemChanges(t *testing.T) {
 	ts.Tick(1)
 	if _, item, ok := a.UsingItem(); !ok || item.Type.Name() != "shield" {
 		t.Fatalf("the shield was not raised: %v %v", item, ok)
+	}
+}
+
+// TestHorizontalFacing checks the vanilla Direction.fromYRot, also for yaws past ±180.
+func TestHorizontalFacing(t *testing.T) {
+	cases := map[float32]string{
+		0: "south", 44: "south", 45: "west", 90: "west", 135: "north", 180: "north", -180: "north",
+		-135: "east", -90: "east", -46: "east", -45: "south", 360: "south", 400: "south", 450: "west", -500: "north",
+		720 + 270: "east",
+	}
+	for yaw, want := range cases {
+		if got := horizontalFacing(yaw); got != want {
+			t.Errorf("yaw %v: %s, want %s", yaw, got, want)
+		}
+	}
+}
+
+// TestPlaceOutsideHeight checks that a block is not placed above or below the world and the
+// item is kept.
+func TestPlaceOutsideHeight(t *testing.T) {
+	ts, m := newCombatServer(t)
+	p := ts.Join("A")
+	ts.Move(p, 30, 64, 30)
+	w := ts.World()
+	top := worldMinY + worldHeight - 1
+	w.SetBlock(10, top, 10, MustBlock("stone"))
+	p.Inventory().SetItem(0, NewItem("stone", 8))
+	dispatchPlay(t, ts.Server, p, "minecraft:use_item_on", useItemOnBody(MainHand, 10, top, 10, 1, 0.5, 1))
+	ts.RunPosted()
+	if m.places != 0 {
+		t.Error("the handlers were asked about a block above the world")
+	}
+	if left := p.Inventory().Held().Count; left != 8 {
+		t.Errorf("%d items left", left)
+	}
+	if ts.Place(p, 10, worldMinY-1, 10) {
+		t.Error("a block below the world was placed")
+	}
+	if left := p.Inventory().Held().Count; left != 8 {
+		t.Errorf("%d items left after a place below the world", left)
+	}
+}
+
+// TestPlaceNothingChanged checks that the item is kept when the block did not change.
+func TestPlaceNothingChanged(t *testing.T) {
+	ts, _ := newCombatServer(t)
+	p := ts.Join("A")
+	ts.Move(p, 30, 64, 30)
+	ts.World().SetBlock(10, 70, 10, MustBlock("stone"))
+	p.Inventory().SetItem(0, NewItem("stone", 8))
+	if ts.Place(p, 10, 70, 10) {
+		t.Error("placing stone on stone was reported as placed")
+	}
+	if left := p.Inventory().Held().Count; left != 8 {
+		t.Errorf("%d items left", left)
+	}
+}
+
+// TestPlaceInsideOtherPlayer checks that a block cannot go into another player, but can into
+// a spectator.
+func TestPlaceInsideOtherPlayer(t *testing.T) {
+	ts, m := newCombatServer(t)
+	p := ts.Join("A")
+	b := ts.Join("B")
+	ts.Move(p, 30, 64, 30)
+	ts.Move(b, 10.5, 71, 10.5)
+	w := ts.World()
+	w.SetBlock(10, 70, 10, MustBlock("stone"))
+	p.Inventory().SetItem(0, NewItem("stone", 8))
+	dispatchPlay(t, ts.Server, p, "minecraft:use_item_on", useItemOnBody(MainHand, 10, 70, 10, 1, 0.5, 1))
+	ts.RunPosted()
+	if m.places != 0 || w.Block(10, 71, 10) != Air {
+		t.Fatal("a block was placed inside another player")
+	}
+	b.SetGameMode(Spectator)
+	dispatchPlay(t, ts.Server, p, "minecraft:use_item_on", useItemOnBody(MainHand, 10, 70, 10, 1, 0.5, 2))
+	ts.RunPosted()
+	if w.Block(10, 71, 10) != MustBlock("stone") {
+		t.Fatal("a block could not be placed inside a spectator")
+	}
+}
+
+// TestUseItemOnBadInput checks that an unknown face clicks nothing but is still answered, and
+// that an unknown hand is the main hand.
+func TestUseItemOnBadInput(t *testing.T) {
+	ts, m := newCombatServer(t)
+	p := ts.Join("A")
+	p.conn = newTestConn()
+	ts.Move(p, 30, 64, 30)
+	ts.World().SetBlock(10, 70, 10, MustBlock("stone"))
+	take(t, p.conn)
+	p.Inventory().SetItem(0, NewItem("stone", 8))
+	dispatchPlay(t, ts.Server, p, "minecraft:use_item_on", useItemOnBody(MainHand, 10, 70, 10, 9, 0.5, 4))
+	ts.RunPosted()
+	if m.places != 0 {
+		t.Fatal("a block was placed on face 9")
+	}
+	if !slices.Contains(ids(take(t, p.conn)), defaultVersion.playID("minecraft:block_changed_ack")) {
+		t.Fatal("face 9 was not acknowledged")
+	}
+	dispatchPlay(t, ts.Server, p, "minecraft:use_item_on", useItemOnBody(Hand(7), 10, 70, 10, 1, 0.5, 5))
+	ts.RunPosted()
+	if m.places != 1 || p.Inventory().Held().Count != 7 {
+		t.Fatalf("hand 7 did not place with the main hand: %d places, %d left", m.places, p.Inventory().Held().Count)
+	}
+	p.Inventory().SetItem(0, NewItem("snowball", 4))
+	dispatchPlay(t, ts.Server, p, "minecraft:use_item", useItemBody(Hand(-3), 6))
+	ts.RunPosted()
+	if len(m.hands) != 1 || m.hands[0] != MainHand {
+		t.Fatalf("use item hands %v", m.hands)
 	}
 }

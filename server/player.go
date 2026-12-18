@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync/atomic"
 )
 
 // GameMode is a player's game mode.
@@ -36,6 +37,12 @@ func ParseGameMode(s string) (GameMode, bool) {
 	return 0, false
 }
 
+// setOnline sets whether the player is online, for the game loop and the reader.
+func (p *Player) setOnline(v bool) {
+	p.online = v
+	p.onlineFlag.Store(v)
+}
+
 // Location is a position with a facing.
 type Location struct {
 	X, Y, Z    float64
@@ -58,6 +65,7 @@ type Player struct {
 	mode       GameMode
 	op         bool
 	online     bool
+	onlineFlag atomic.Bool // online, for the player's reader goroutine
 
 	// the position last sent to other players (movement is sent as a difference)
 	lastX, lastY, lastZ float64

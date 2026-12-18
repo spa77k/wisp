@@ -203,7 +203,7 @@ func cmdGameMode(c *CommandContext) error {
 
 func cmdTeleport(c *CommandContext) error {
 	var who []*Player
-	var dest Location
+	var dests []Location // one for each of who
 	coords := func(args []string, base Location) (Location, error) {
 		v := [3]float64{base.X, base.Y, base.Z}
 		for i, a := range args {
@@ -233,9 +233,13 @@ func cmdTeleport(c *CommandContext) error {
 			if err != nil {
 				return err
 			}
-			dest = t[0].Location()
-		} else if dest, err = coords(c.Args, self.Location()); err != nil {
-			return err
+			dests = []Location{t[0].Location()}
+		} else {
+			dest, err := coords(c.Args, self.Location())
+			if err != nil {
+				return err
+			}
+			dests = []Location{dest}
 		}
 	case 2, 4:
 		if who, err = targets(c, c.Args[0]); err != nil {
@@ -246,14 +250,24 @@ func cmdTeleport(c *CommandContext) error {
 			if err != nil {
 				return err
 			}
-			dest = t[0].Location()
-		} else if dest, err = coords(c.Args[1:], who[0].Location()); err != nil {
-			return err
+			for range who {
+				dests = append(dests, t[0].Location())
+			}
+		} else {
+			// relative coordinates are from where each player is
+			for _, p := range who {
+				dest, err := coords(c.Args[1:], p.Location())
+				if err != nil {
+					return err
+				}
+				dests = append(dests, dest)
+			}
 		}
 	default:
 		return ErrUsage
 	}
-	for _, p := range who {
+	for i, p := range who {
+		dest := dests[i]
 		p.Teleport(dest)
 		c.Reply(Text(fmt.Sprintf("Teleported %s to %.2f, %.2f, %.2f", p.name, dest.X, dest.Y, dest.Z)))
 	}

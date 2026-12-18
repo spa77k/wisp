@@ -141,7 +141,12 @@ func (p *Player) setWindowStack(slot int, s ItemStack) {
 			}
 			m.setItem(slot, s)
 			if m.OnChange != nil {
-				m.OnChange(p, slot, before, s)
+				if p.inv.clicking {
+					// told once the click is done, so that the handler sees it finished
+					p.inv.changes = append(p.inv.changes, menuChange{m, slot, before, s})
+				} else {
+					m.OnChange(p, slot, before, s)
+				}
 			}
 			return
 		}
@@ -211,7 +216,11 @@ func (p *Player) inventoryClicked(c clickPacket) {
 	}
 	typ, button := clickTypeOf(c)
 	allowed := p.s.fireInventoryClick(p, InventoryClick{Slot: inv, Type: typ, Button: button})
-	if !allowed || inv < 0 && c.mode != clickQuickCraft {
+	if !p.online || p.menu != nil {
+		return // a handler kicked the player or opened a menu: the click is for a window gone
+	}
+	outside := c.slot == -999 && (c.mode == clickPickup || c.mode == clickThrow) // drops the cursor
+	if !allowed || inv < 0 && c.mode != clickQuickCraft && !outside {
 		p.inv.dragMode, p.inv.dragSlots = 0, nil
 		p.sendContainerContent()
 		return
@@ -237,8 +246,20 @@ func (p *Player) menuSynced() {
 	}
 }
 
-// applyClick changes the window and the cursor as the click asks.
+// menuChange is a change of a menu slot whose OnChange waits for the click to finish.
+type menuChange struct {
+	m             *Menu
+	slot          int
+	before, after ItemStack
+}
+
+// applyClick changes the window and the cursor as the click asks. The menu's OnChange is told
+// about the changed slots once the whole click is applied.
 func (p *Player) applyClick(c clickPacket) {
+	if !p.inv.clicking {
+		p.inv.clicking = true
+		defer p.flushMenuChanges()
+	}
 	if c.mode != clickQuickCraft {
 		p.inv.dragMode, p.inv.dragSlots = 0, nil
 	}
@@ -275,6 +296,15 @@ func (p *Player) applyClick(c clickPacket) {
 		}
 	}
 	p.inv.cursor = normStack(p.inv.cursor)
+}
+
+// flushMenuChanges calls OnChange for the menu slots a click changed.
+func (p *Player) flushMenuChanges() {
+	changes := p.inv.changes
+	p.inv.clicking, p.inv.changes = false, nil
+	for _, ch := range changes {
+		ch.m.OnChange(p, ch.slot, ch.before, ch.after)
+	}
 }
 
 // pickupClick takes, puts or swaps the stack under the cursor.
@@ -607,6 +637,9 @@ func (p *Player) finishDrag(mode int8, slots []int) {
 			return
 		}
 		for _, slot := range slots {
+			if other := p.windowStack(slot); !other.IsEmpty() && !other.Similar(cursor) {
+				continue // vanilla leaves a slot holding another item
+			}
 			one := cursor
 			one.Count = cursor.maxStack()
 			p.setWindowStack(slot, one)

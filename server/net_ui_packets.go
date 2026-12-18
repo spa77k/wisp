@@ -1,6 +1,7 @@
 package server
 
 import (
+	"math"
 	"strconv"
 	"strings"
 )
@@ -173,7 +174,7 @@ func (v *version) writeParticleData(w *writer, pt Particle) {
 		w.varint(0)
 	case "vibration":
 		w.varint(0) // from a block
-		w.position(int(pt.X), int(pt.Y), int(pt.Z))
+		w.position(int(math.Floor(pt.X)), int(math.Floor(pt.Y)), int(math.Floor(pt.Z)))
 		w.varint(0) // travel ticks
 	case "trail":
 		w.f64(pt.X + float64(pt.DX))

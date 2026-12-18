@@ -300,6 +300,10 @@ func plain(b *strings.Builder, v any) {
 		for _, e := range t {
 			plain(b, e)
 		}
+	case []Component:
+		for _, e := range t {
+			plainComponent(b, e)
+		}
 	case nil:
 	default:
 		fmt.Fprint(b, t)
@@ -318,12 +322,27 @@ func plainComponent(b *strings.Builder, c Component) {
 				format = key
 			}
 		}
-		args, _ := c["with"].([]any)
-		b.WriteString(formatTranslation(format, args))
+		b.WriteString(formatTranslation(format, componentList(c["with"])))
 	}
-	if extra, ok := c["extra"].([]any); ok {
+	switch extra := c["extra"].(type) {
+	case []any, []Component:
 		plain(b, extra)
 	}
+}
+
+// componentList returns a list of components as []any, the way it reads back from JSON.
+func componentList(v any) []any {
+	switch t := v.(type) {
+	case []any:
+		return t
+	case []Component:
+		out := make([]any, len(t))
+		for i, c := range t {
+			out[i] = c
+		}
+		return out
+	}
+	return nil
 }
 
 // formatTranslation fills %s, %n$s and %% the way the client does.
@@ -419,6 +438,8 @@ func nbtValue(v any) any {
 		return nbtNumber(float64(t))
 	case float32:
 		return nbtNumber(float64(t))
+	case []Component:
+		return nbtValue(componentList(t))
 	case []any:
 		out := make([]any, len(t))
 		tag := byte(tagEnd)

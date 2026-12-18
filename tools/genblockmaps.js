@@ -10,9 +10,10 @@
 const fs = require('fs')
 const path = require('path')
 
-const [currentPath, ...olderPaths] = process.argv.slice(2)
+const currentPath = process.argv[2]
+const olderPaths = process.argv.slice(3, 5)
 const outDir = process.argv[5] || path.join(__dirname, '../server')
-if (!currentPath || olderPaths.length !== 2) {
+if (!currentPath || olderPaths.length !== 2 || process.argv.length > 6) {
   console.error('usage: node tools/genblockmaps.js 26.4-blocks.json 26.2-blocks.json 26.3-blocks.json [outdir]')
   process.exit(2)
 }
