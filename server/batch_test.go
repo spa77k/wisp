@@ -121,7 +121,7 @@ func TestSetBlocksBitmap(t *testing.T) {
 	}
 	var got []string
 	for range 3 {
-		e := readVarlong(r)
+		e := r.varlong()
 		got = append(got, fmt.Sprintf("%d,%d,%d=%d", e>>8&15, e&15, e>>4&15, e>>12))
 	}
 	want := []string{
@@ -155,6 +155,7 @@ func clearWorld(t *testing.T) (*TestServer, *tickTestModule) {
 // TestClearBox leaves the world as Fill with air does and tells the modules the same, sending
 // the chunks of whole sections again.
 func TestClearBox(t *testing.T) {
+	t.Parallel()
 	box := [6]int{0, 48, 0, 47, 80, 31} // whole sections, then y 80 of section 9
 	ref, refMod := clearWorld(t)
 	ref.World().Fill(box[0], box[1], box[2], box[3], box[4], box[5], Air)
@@ -204,6 +205,7 @@ func TestClearBox(t *testing.T) {
 
 // TestClearBoxPartial clears inside sections only, block by block.
 func TestClearBoxPartial(t *testing.T) {
+	t.Parallel()
 	ref, _ := clearWorld(t)
 	ref.World().Fill(-1, 49, 1, 48, 60, 30, Air)
 	ts, _ := clearWorld(t)
@@ -394,6 +396,7 @@ func TestClearBoxChangedByHandler(t *testing.T) {
 // TestClearBoxHuge clears a box far bigger than the world in reasonable time, deriving the
 // shapes next to it as a small box does.
 func TestClearBoxHuge(t *testing.T) {
+	t.Parallel()
 	ref, _ := clearWorld(t)
 	ref.World().ClearBox(-1, 0, -1, 47, 100, 40)
 	ts, _ := clearWorld(t)

@@ -121,7 +121,7 @@ func (r *reader) skipEntityNBTValue(typ byte) {
 		n := int(r.i32())
 		r.raw(n)
 	case 8:
-		n := int(r.i16())
+		n := int(uint16(r.i16()))
 		r.raw(n)
 	case 9:
 		inner := r.u8()
@@ -135,7 +135,7 @@ func (r *reader) skipEntityNBTValue(typ byte) {
 			if t == 0 {
 				return
 			}
-			name := int(r.i16())
+			name := int(uint16(r.i16()))
 			r.raw(name)
 			r.skipEntityNBTValue(t)
 		}
@@ -225,36 +225,15 @@ func skipMetaTo(t *testing.T, r *reader, index byte) int32 {
 	}
 }
 
-// TestItemEntityMeta checks that a dropped item sends the item in the item metadata slot.
-func TestItemEntityMeta(t *testing.T) {
-	s := newTestServer(t, Config{})
-	a := addPlayer(s, "A")
-	take(t, a.conn)
-	s.world.DropItem(Location{X: 0.5, Y: 65, Z: 0.5}, NewItem("diamond", 3), 0, 0, 0)
-	var data frame
-	for _, f := range take(t, a.conn) {
-		if f.id == defaultVersion.playID("minecraft:set_entity_data") {
-			data = f
-		}
-	}
-	if data.id == 0 {
-		t.Fatal("the dropped item sent no metadata")
-	}
-	r := newReader(data.body)
-	r.varint()
-	// the update carries every value; the item comes after the Entity ones
-	typ := skipMetaTo(t, r, 8)
-	if typ != metaItemStack {
-		t.Fatalf("item metadata type %d, want %d", typ, metaItemStack)
-	}
-}
-
 func TestEntityMetadata(t *testing.T) {
 	cases := []struct {
 		name  string
 		build func(w *World) *Entity
 		want  []byte
 	}{
+		{"item", func(w *World) *Entity {
+			return w.DropItem(Location{X: 0.5, Y: 65, Z: 0.5}, NewItem("diamond", 3), 0, 0, 0)
+		}, []byte{8}},
 		{"armor stand", func(w *World) *Entity {
 			e := w.SpawnEntity(KindArmorStand, Location{X: 0, Y: 65, Z: 0})
 			e.SetArmorStandParts(true, false)
@@ -297,6 +276,14 @@ func TestEntityMetadata(t *testing.T) {
 				}
 				if data.id == 0 {
 					t.Fatalf("%s: no entity data", v.name)
+				}
+				if c.name == "item" {
+					r := newReader(data.body)
+					r.varint()
+					if typ := skipMetaTo(t, r, 8); typ != metaItemStack {
+						t.Fatalf("%s: item metadata type %d, want %d", v.name, typ, metaItemStack)
+					}
+					continue
 				}
 				got := readMeta(t, data)
 				for _, idx := range c.want {
@@ -994,9 +981,6 @@ func TestEntityEquipment(t *testing.T) {
 			t.Fatalf("slot %d became %d, want %d", slot, got, want)
 		}
 	}
-	if pkt := defaultVersion.equipmentPacket(1, 5, NewItem("diamond_helmet", 1)); pkt == nil {
-		t.Skip("the shared equipment packet is not implemented yet")
-	}
 	s := newTestServer(t, Config{})
 	e := s.world.SpawnEntity(KindArmorStand, Location{X: 0.5, Y: 65, Z: 0.5})
 	e.SetEquipment(SlotHelmet, NewItem("diamond_helmet", 1))
@@ -1216,7 +1200,9 @@ func TestDisplayMetaBackToDefault(t *testing.T) {
 		t.Fatalf("the cleared text was not sent: %v", got)
 	}
 	e.SetScale(1)
-	if got := lastEntityData(t, a.conn, v); !mapHas(got, scaleAt) {
+	if got := lastEntityData(t, a.conn, v); got == nil {
+		t.Fatal("no entity data")
+	} else if _, ok := got[scaleAt]; !ok {
 		t.Fatalf("the scale 1 was not sent: %v", got)
 	}
 
@@ -1225,12 +1211,12 @@ func TestDisplayMetaBackToDefault(t *testing.T) {
 	take(t, a.conn)
 	i.SetInteractionSize(0, 0)
 	widthAt, _ := v.entityMetaField("interaction", "DATA_WIDTH_ID")
-	if got := lastEntityData(t, a.conn, v); !mapHas(got, widthAt) {
+	if got := lastEntityData(t, a.conn, v); got == nil {
+		t.Fatal("no entity data")
+	} else if _, ok := got[widthAt]; !ok {
 		t.Fatalf("the default size was not sent: %v", got)
 	}
 }
-
-func mapHas(m map[byte]byte, k byte) bool { _, ok := m[k]; return ok }
 
 // TestFallingBlockRespawnKeepsData checks that a falling block that gets a new block is shown
 // again with its metadata.

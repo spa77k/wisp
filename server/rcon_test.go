@@ -13,6 +13,7 @@ import (
 )
 
 func TestRCON(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, Config{RCONPassword: "pw", MaxPlayers: 5})
 	go s.loop()
 	defer func() { s.Stop(); <-s.loopDone }()
@@ -58,6 +59,7 @@ func TestRCON(t *testing.T) {
 }
 
 func TestRCONWrongPassword(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, Config{RCONPassword: "pw"})
 	a, b := net.Pipe()
 	defer a.Close()
@@ -118,6 +120,7 @@ func TestLoggerArchives(t *testing.T) {
 // the same id, and an empty response packet sent after the command comes back after the last
 // part, so clients know where the reply ends.
 func TestRCONLongReplyEndsWithSentinel(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, Config{RCONPassword: "pw"})
 	long := strings.Repeat("0123456789", 1000)
 	s.RegisterCommand(Command{Name: "long", Run: func(c *CommandContext) error { c.Reply(Text(long)); return nil }})

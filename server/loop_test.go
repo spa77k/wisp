@@ -134,6 +134,7 @@ func TestJoinAndLeave(t *testing.T) {
 }
 
 func TestDuplicateLoginKicksOld(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, Config{})
 	old := addPlayer(s, "A")
 	addPlayer(s, "B")
@@ -152,6 +153,7 @@ func TestDuplicateLoginKicksOld(t *testing.T) {
 }
 
 func TestServerFull(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, Config{MaxPlayers: 2})
 	addPlayer(s, "A")
 	addPlayer(s, "B")
@@ -163,6 +165,7 @@ func TestServerFull(t *testing.T) {
 }
 
 func TestKeepAlive(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, Config{})
 	p := addPlayer(s, "A")
 	take(t, p.conn)

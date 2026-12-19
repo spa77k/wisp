@@ -5,21 +5,9 @@ import (
 	"testing"
 )
 
-// runEvents handles everything posted to the game loop so far.
-func runEvents(s *Server) {
-	for {
-		select {
-		case e := <-s.events:
-			s.handle(e)
-		default:
-			return
-		}
-	}
-}
-
 // testPlayer is a player of one version whose packets are kept.
 func testPlayer(s *Server, v *version, name string) *Player {
-	p := &Player{s: s, eid: s.eid.Add(1), uuid: OfflineUUID(name), name: name, conn: newTestConn(), ver: v, online: true}
+	p := &Player{s: s, eid: s.eid.Add(1), uuid: OfflineUUID(name), name: name, conn: newTestConn(), ver: v, online: true, messages: []Component{}}
 	p.initState()
 	return p
 }
@@ -462,7 +450,7 @@ func TestClickPacketsReceive(t *testing.T) {
 			t.Fatalf("no reader for %s", name)
 		}
 		r(s, p, newReader(b))
-		runEvents(s)
+		(&TestServer{s}).RunPosted()
 	}
 
 	var clicked []MenuClick

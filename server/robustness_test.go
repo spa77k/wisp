@@ -196,6 +196,7 @@ func (b *lockedBuffer) String() string {
 // TestAcceptRetriesAfterErrors checks a failing Accept (such as running out of file
 // descriptors) does not stop the server from accepting: it waits and tries again.
 func TestAcceptRetriesAfterErrors(t *testing.T) {
+	t.Parallel()
 	for _, serve := range []struct {
 		name string
 		run  func(s *Server, ln net.Listener)
@@ -377,6 +378,7 @@ func TestBadRotationIsIgnored(t *testing.T) {
 // TestShutdownTurnsAwayQueuedJoins checks a player whose join was still queued at shutdown
 // is disconnected rather than left connected to a stopped server.
 func TestShutdownTurnsAwayQueuedJoins(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t, Config{})
 	p := &Player{s: s, eid: s.eid.Add(1), uuid: OfflineUUID("Late"), name: "Late", conn: newTestConn(), ver: defaultVersion}
 	s.post(event{kind: evJoin, p: p})

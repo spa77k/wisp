@@ -80,12 +80,6 @@ func component(t *testing.T, r *reader) map[string]any {
 
 // ---- reading item stacks ----
 
-// itemComponentValue is one decoded data component of a stack.
-type itemComponentValue struct {
-	name  string
-	value any
-}
-
 // decodeItem reads an item stack and returns its count, item name and components.
 func decodeItem(t *testing.T, v *version, r *reader) (int, string, map[string]any) {
 	t.Helper()
@@ -391,10 +385,12 @@ func TestItemStackFormat(t *testing.T) {
 	}
 }
 
-// TestItemStackVersions checks the components whose format changed between versions.
+// TestItemStackVersions checks empty stacks, a single custom_name component's wire bytes, and
+// a standalone NoSwing stack across versions.
 func TestItemStackVersions(t *testing.T) {
-	// tooltip_display gained split_lines in 26.4.
 	name := Text("x").With("italic", false).nbt()
+	noSwing := NewItem("stick", 1)
+	noSwing.NoSwing = true
 	for _, v := range versions {
 		body := writeAndReadItem(t, v, NewItem("stone", 1).WithName(Text("x")))
 		r := newReader(body)
@@ -405,34 +401,26 @@ func TestItemStackVersions(t *testing.T) {
 			t.Fatalf("%s count %d", v.name, count)
 		}
 		r.varint() // item
-		if added := r.varint(); added != 1 {
-			t.Fatalf("%s added %d", v.name, added)
-		}
-		if removed := r.varint(); removed != 0 {
-			t.Fatalf("%s removed %d", v.name, removed)
+		if added, removed := r.varint(), r.varint(); added != 1 || removed != 0 {
+			t.Fatalf("%s added %d removed %d", v.name, added, removed)
 		}
 		if got, want := r.varint(), v.id("data_component_type", "custom_name"); got != want {
 			t.Fatalf("%s custom name id %d, want %d", v.name, got, want)
 		}
-		got := r.raw(len(name))
-		if string(got) != string(name) {
+		if got := r.raw(len(name)); string(got) != string(name) {
 			t.Fatalf("%s custom name % x", v.name, got)
 		}
-	}
 
-	// An empty slot is a single 0.
-	for _, v := range versions {
+		// An empty slot is a single 0.
 		w := newWriter()
 		v.writeItem(w, ItemStack{})
 		if len(w.b) != 1 || w.b[0] != 0 {
 			t.Fatalf("%s empty item % x", v.name, w.b)
 		}
-	}
 
-	// 26.2 has swing_animation, 26.3 and 26.4 attack_animation and interact_animation.
-	for _, v := range versions {
-		body := writeAndReadItem(t, v, NewItem("stick", 1).withNoSwing())
-		r := newReader(body)
+		// 26.2 has swing_animation, 26.3 and 26.4 attack_animation and interact_animation.
+		body = writeAndReadItem(t, v, noSwing)
+		r = newReader(body)
 		r.varint()
 		r.varint()
 		r.i16()
@@ -442,9 +430,6 @@ func TestItemStackVersions(t *testing.T) {
 		}
 	}
 }
-
-// withNoSwing returns a copy with the arm swing turned off.
-func (s ItemStack) withNoSwing() ItemStack { s.NoSwing = true; return s }
 
 // TestEnchantmentIDs checks that enchantment ids come from the registry data the version sends.
 func TestEnchantmentIDs(t *testing.T) {

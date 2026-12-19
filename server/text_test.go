@@ -50,42 +50,6 @@ func TestParseComponent(t *testing.T) {
 	}
 }
 
-// readNBT decodes the subset of NBT the server writes, for checking the encoder.
-func readNBT(r *reader, tag byte) any {
-	switch tag {
-	case tagByte:
-		return r.u8() != 0
-	case tagInt:
-		return r.i32()
-	case tagDouble:
-		return r.f64()
-	case tagString:
-		n := int(uint16(r.i16()))
-		s := string(r.b[r.off : r.off+n])
-		r.off += n
-		return s
-	case tagList:
-		et := r.u8()
-		n := int(r.i32())
-		out := make([]any, n)
-		for i := range out {
-			out[i] = readNBT(r, et)
-		}
-		return out
-	case tagCompound:
-		m := map[string]any{}
-		for {
-			t := r.u8()
-			if t == tagEnd || r.err != nil {
-				return m
-			}
-			name := readNBT(r, tagString).(string)
-			m[name] = readNBT(r, t)
-		}
-	}
-	panic("unexpected tag")
-}
-
 func TestComponentNBT(t *testing.T) {
 	c, _ := ParseComponent(`{"text":"x","bold":true,"extra":["a",{"text":"b"}],"with":[1,2.5]}`)
 	b := c.nbt()
@@ -93,7 +57,7 @@ func TestComponentNBT(t *testing.T) {
 	if r.u8() != tagCompound {
 		t.Fatal("root is not a compound")
 	}
-	m := readNBT(r, tagCompound).(map[string]any)
+	m := testNBTPayload(t, r, tagCompound).(map[string]any)
 	if r.off != len(b) {
 		t.Fatalf("%d bytes left", len(b)-r.off)
 	}

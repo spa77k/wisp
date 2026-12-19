@@ -39,6 +39,7 @@ func TestAccess(t *testing.T) {
 }
 
 func TestThrottle(t *testing.T) {
+	t.Parallel()
 	th := newThrottle(50 * time.Millisecond)
 	a := &net.TCPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 1000}
 	a2 := &net.TCPAddr{IP: net.IPv4(1, 2, 3, 4), Port: 2000}

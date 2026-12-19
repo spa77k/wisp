@@ -112,6 +112,7 @@ func readClientPacket(t *testing.T, br *bufio.Reader) (int32, []byte) {
 // TestLoginFlow drives the handshake, login and configuration of every version and checks the
 // packet ids and the Join Game fields the client receives.
 func TestLoginFlow(t *testing.T) {
+	t.Parallel()
 	for _, v := range versions {
 		t.Run(v.name, func(t *testing.T) {
 			s, err := New(Config{}, &Logger{out: io.Discard, now: time.Now})

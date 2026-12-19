@@ -13,6 +13,7 @@ import (
 // TestShapesMatchVanilla checks deriveShape against vanilla's own
 // Block.updateFromNeighbourShapes on random neighbourhoods (tools/genshape).
 func TestShapesMatchVanilla(t *testing.T) {
+	t.Parallel()
 	f, err := os.Open("testdata/shapes.txt.gz")
 	if err != nil {
 		t.Fatal(err)

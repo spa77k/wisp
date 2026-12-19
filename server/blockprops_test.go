@@ -3,6 +3,7 @@ package server
 import "testing"
 
 func TestBlockProperties(t *testing.T) {
+	t.Parallel()
 	st := MustBlock("oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]")
 	if got := st.String(); got != "oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]" {
 		t.Fatalf("String = %s", got)

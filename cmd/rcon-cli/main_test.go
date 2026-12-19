@@ -35,12 +35,12 @@ func startServer(t *testing.T) string {
 		s.Stop()
 		<-done
 	})
-	for range 100 {
+	for range 1000 {
 		if c, err := net.Dial("tcp", addr); err == nil {
 			c.Close()
 			return addr
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	t.Fatal("the server did not start")
 	return ""
@@ -76,6 +76,7 @@ func TestLongReplyAndSeveralCommands(t *testing.T) {
 // TestEndWhenSentinelIsRejected checks a server that answers the empty packet as
 // unauthorized (id -1), as vanilla does, still ends the reply.
 func TestEndWhenSentinelIsRejected(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

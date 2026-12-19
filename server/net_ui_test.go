@@ -31,17 +31,6 @@ func (r *reader) varlong() int64 {
 	}
 }
 
-// u16 reads an unsigned short.
-func (r *reader) u16() uint16 { return uint16(r.i16()) }
-
-// uiTestPlayer is a player that is not on the server, for the packets one player gets.
-func uiTestPlayer(s *Server, v *version) *Player {
-	p := &Player{s: s, eid: 5, uuid: OfflineUUID("UIPlayer"), name: "UIPlayer", conn: newTestConn(), ver: v, messages: []Component{}}
-	p.initState()
-	p.online = true
-	return p
-}
-
 // onePacket checks that a builder made one packet with the given name and returns its body.
 func onePacket(t *testing.T, v *version, name string, pkt []byte) *reader {
 	t.Helper()
@@ -90,7 +79,7 @@ func TestTitleAndTabPackets(t *testing.T) {
 		}
 	}
 	// the send functions write the packets to the player
-	p := uiTestPlayer(s, defaultVersion)
+	p := testPlayer(s, defaultVersion, "UIPlayer")
 	p.sendTitle(title, sub, 5, 40, 10)
 	p.sendClearTitle()
 	p.SetTabList(Text("head"), Text("foot"))
@@ -280,7 +269,7 @@ func takeOne(t *testing.T, p *Player, name string) *reader {
 
 func TestSidebar(t *testing.T) {
 	s := newTestServer(t, Config{})
-	p := uiTestPlayer(s, defaultVersion)
+	p := testPlayer(s, defaultVersion, "UIPlayer")
 	v := p.ver
 	p.SetSidebar(Text("Board"), []Component{Text("one"), Text("two")})
 	fs := take(t, p.conn)
@@ -333,7 +322,7 @@ func TestSidebar(t *testing.T) {
 
 func TestTeamDiff(t *testing.T) {
 	s := newTestServer(t, Config{})
-	p := uiTestPlayer(s, defaultVersion)
+	p := testPlayer(s, defaultVersion, "UIPlayer")
 	v := p.ver
 	base := Team{Name: "blue", Prefix: Text("[B]"), Color: "blue", NameTags: "always", Collision: "always", Members: []string{"Ann", "Bob"}}
 	p.SetTeam(base)
@@ -411,9 +400,11 @@ func TestTeamDiff(t *testing.T) {
 	}
 }
 
+// TestBelowName checks objective creation (slot 2), retitling (mode 2), score updates
+// including 0 and deduplication, resetting scores when a player leaves, and removal.
 func TestBelowName(t *testing.T) {
 	s := newTestServer(t, Config{})
-	p := uiTestPlayer(s, defaultVersion)
+	p := testPlayer(s, defaultVersion, "UIPlayer")
 	v := p.ver
 	p.SetBelowName(Text("hp"))
 	fs := take(t, p.conn)
@@ -424,10 +415,28 @@ func TestBelowName(t *testing.T) {
 	if pos, name := r.u8(), r.str(); pos != 2 || name != belowNameObjective {
 		t.Fatalf("below name slot %d %q", pos, name)
 	}
+	p.SetBelowName(Text("health"))
+	fs = take(t, p.conn)
+	if len(fs) != 2 {
+		t.Fatalf("below name retitle: %x", ids(fs))
+	}
+	r = newReader(fs[0].body)
+	if r.str(); r.u8() != 2 {
+		t.Fatal("a second title created the objective again")
+	}
 	p.SetBelowNameScore("Ann", 18)
 	r = takeOne(t, p, "minecraft:set_score")
 	if holder, obj, score := r.str(), r.str(), r.varint(); holder != "Ann" || obj != belowNameObjective || score != 18 {
 		t.Fatalf("below name score %q %q %d", holder, obj, score)
+	}
+	p.SetBelowNameScore("Ann", 0)
+	r = takeOne(t, p, "minecraft:set_score")
+	if holder, _, score := r.str(), r.str(), r.varint(); holder != "Ann" || score != 0 {
+		t.Fatalf("score %q %d", holder, score)
+	}
+	p.SetBelowNameScore("Ann", 0)
+	if fs := take(t, p.conn); len(fs) != 0 {
+		t.Fatalf("same score sent again: %x", ids(fs))
 	}
 	p.SetBelowName(nil)
 	fs = take(t, p.conn)
@@ -437,11 +446,25 @@ func TestBelowName(t *testing.T) {
 	if p.belowName != nil {
 		t.Fatal("below name state not cleared")
 	}
+
+	o := addPlayer(s, "Watcher")
+	gone := addPlayer(s, "Leaver")
+	o.SetBelowName(Text("hp"))
+	o.SetBelowNameScore("Leaver", 5)
+	take(t, o.conn)
+	s.forgetPlayer(gone)
+	r = takeOne(t, o, "minecraft:reset_score")
+	if holder, has, obj := r.str(), r.bool(), r.str(); holder != "Leaver" || !has || obj != belowNameObjective {
+		t.Fatalf("reset %q %q", holder, obj)
+	}
+	if _, ok := o.belowName.scores["Leaver"]; ok {
+		t.Fatal("the score was kept")
+	}
 }
 
 func TestEffectAttributeExperience(t *testing.T) {
 	s := newTestServer(t, Config{})
-	p := uiTestPlayer(s, defaultVersion)
+	p := testPlayer(s, defaultVersion, "UIPlayer")
 	for _, v := range versions {
 		p.ver = v
 		r := onePacket(t, v, "minecraft:update_mob_effect", v.effectPacket(9, PotionEffect{Type: "speed", Amplifier: 1, Duration: 200, Particles: true, Icon: true}))
@@ -785,76 +808,15 @@ func chunkBlockEntities(t *testing.T, body []byte, v *version) []parsedBlockEnti
 	return out
 }
 
-// skipNBT walks one network NBT compound: only the types the server writes (byte, int, string,
-// list, compound) are handled.
+// skipNBT walks one network NBT compound.
 func skipNBT(t *testing.T, r *reader) {
 	t.Helper()
 	if r.u8() != tagCompound {
 		t.Fatalf("not a compound at %d", r.off)
 	}
-	skipCompoundBody(t, r)
-}
-
-func skipCompoundBody(t *testing.T, r *reader) {
-	t.Helper()
-	for {
-		tag := r.u8()
-		if tag == tagEnd {
-			return
-		}
-		n := int(r.u16())
-		r.off += n // name
-		switch tag {
-		case tagByte:
-			r.u8()
-		case tagInt:
-			r.i32()
-		case tagDouble:
-			r.i64()
-		case tagString:
-			r.off += int(r.u16())
-		case tagList:
-			kind := r.u8()
-			n := int(r.i32())
-			if kind == tagString {
-				for range n {
-					r.off += int(r.u16())
-				}
-			} else {
-				for range n {
-					skipPayload(t, r, kind)
-				}
-			}
-		case tagCompound:
-			skipCompoundBody(t, r)
-		default:
-			t.Fatalf("unexpected nbt tag %d", tag)
-		}
-		if r.err != nil {
-			t.Fatalf("nbt: %v", r.err)
-		}
-	}
-}
-
-func skipPayload(t *testing.T, r *reader, tag byte) {
-	t.Helper()
-	switch tag {
-	case tagByte:
-		r.u8()
-	case tagInt:
-		r.i32()
-	case tagString:
-		r.off += int(r.u16())
-	case tagCompound:
-		skipCompoundBody(t, r)
-	case tagList:
-		kind := r.u8()
-		n := int(r.i32())
-		for range n {
-			skipPayload(t, r, kind)
-		}
-	default:
-		t.Fatalf("unexpected nbt payload tag %d", tag)
+	r.skipEntityNBTValue(tagCompound)
+	if r.err != nil {
+		t.Fatalf("nbt: %v", r.err)
 	}
 }
 
@@ -862,7 +824,7 @@ func skipPayload(t *testing.T, r *reader, tag byte) {
 // another team leaves the first, and is removed only from the team it is in.
 func TestTeamMemberMoves(t *testing.T) {
 	s := newTestServer(t, Config{})
-	p := uiTestPlayer(s, defaultVersion)
+	p := testPlayer(s, defaultVersion, "UIPlayer")
 	team := p.ver.playID("minecraft:set_player_team")
 	p.SetTeam(Team{Name: "red", Members: []string{"Ann", "Bob"}})
 	p.SetTeam(Team{Name: "blue", Members: []string{"Ann"}})
@@ -897,51 +859,10 @@ func TestTeamMemberMoves(t *testing.T) {
 	}
 }
 
-// TestBelowNameUpdates creates the objective once, sends a score of 0, and resets the score of
-// a player who left.
-func TestBelowNameUpdates(t *testing.T) {
-	s := newTestServer(t, Config{})
-	p := uiTestPlayer(s, defaultVersion)
-	p.SetBelowName(Text("hp"))
-	take(t, p.conn)
-	p.SetBelowName(Text("health"))
-	fs := take(t, p.conn)
-	if len(fs) != 2 {
-		t.Fatalf("below name retitle: %x", ids(fs))
-	}
-	r := newReader(fs[0].body)
-	if r.str(); r.u8() != 2 {
-		t.Fatal("a second title created the objective again")
-	}
-	p.SetBelowNameScore("Ann", 0)
-	r = takeOne(t, p, "minecraft:set_score")
-	if holder, _, score := r.str(), r.str(), r.varint(); holder != "Ann" || score != 0 {
-		t.Fatalf("score %q %d", holder, score)
-	}
-	p.SetBelowNameScore("Ann", 0)
-	if fs := take(t, p.conn); len(fs) != 0 {
-		t.Fatalf("same score sent again: %x", ids(fs))
-	}
-
-	o := addPlayer(s, "Watcher")
-	gone := addPlayer(s, "Leaver")
-	o.SetBelowName(Text("hp"))
-	o.SetBelowNameScore("Leaver", 5)
-	take(t, o.conn)
-	s.forgetPlayer(gone)
-	r = takeOne(t, o, "minecraft:reset_score")
-	if holder, has, obj := r.str(), r.bool(), r.str(); holder != "Leaver" || !has || obj != belowNameObjective {
-		t.Fatalf("reset %q %q", holder, obj)
-	}
-	if _, ok := o.belowName.scores["Leaver"]; ok {
-		t.Fatal("the score was kept")
-	}
-}
-
 // TestBossBarOffline shows no bar to a player who has left.
 func TestBossBarOffline(t *testing.T) {
 	s := newTestServer(t, Config{})
-	p := uiTestPlayer(s, defaultVersion)
+	p := testPlayer(s, defaultVersion, "UIPlayer")
 	p.online = false
 	b := NewBossBar(Text("x"), 1, "red", "progress")
 	b.AddPlayer(p)
@@ -953,7 +874,7 @@ func TestBossBarOffline(t *testing.T) {
 // TestPlayerStateNotNumbers keeps NaN and infinities out of health, food and experience.
 func TestPlayerStateNotNumbers(t *testing.T) {
 	s := newTestServer(t, Config{})
-	p := uiTestPlayer(s, defaultVersion)
+	p := testPlayer(s, defaultVersion, "UIPlayer")
 	nan, inf := float32(math.NaN()), float32(math.Inf(1))
 	p.SetHealth(nan)
 	p.Damage(nan, nil)

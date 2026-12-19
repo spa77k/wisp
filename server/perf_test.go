@@ -224,7 +224,7 @@ func TestSetBlocks(t *testing.T) {
 			t.Fatalf("%s: %d blocks", v.name, n)
 		}
 		for i := range n {
-			e := readVarlong(r)
+			e := r.varlong()
 			state, x, z, y := e>>12, int(e>>8&15), int(e>>4&15), int(e&15)
 			if y != 0 || z != 0 || x != i {
 				t.Fatalf("%s: block %d at %d %d %d", v.name, i, x, y, z)
@@ -266,27 +266,16 @@ func TestSectionBlocksPacketNegative(t *testing.T) {
 			t.Fatalf("%s: section %d %d %d", v.name, x, y, z)
 		}
 		r.varint()
-		e := readVarlong(r)
+		e := r.varlong()
 		if e&0xfff != (15<<8 | 15<<4 | 0) {
 			t.Fatalf("%s: relative position %#x", v.name, e&0xfff)
 		}
 	}
 }
 
-func readVarlong(r *reader) int64 {
-	var v uint64
-	for s := uint(0); s < 70; s += 7 {
-		b := r.u8()
-		v |= uint64(b&0x7f) << s
-		if b&0x80 == 0 {
-			break
-		}
-	}
-	return int64(v)
-}
-
 // TestPacketBuffers builds packets on many goroutines: each must own its bytes (run with -race).
 func TestPacketBuffers(t *testing.T) {
+	t.Parallel()
 	var wg sync.WaitGroup
 	for g := range 8 {
 		wg.Add(1)

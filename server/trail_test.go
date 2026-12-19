@@ -38,19 +38,32 @@ func TestPacketTrail(t *testing.T) {
 
 // A connection records what its write loop sends once play starts.
 func TestConnRecordsTrail(t *testing.T) {
+	t.Parallel()
 	a, b := net.Pipe()
 	defer b.Close()
-	go io.Copy(io.Discard, b)
+	firstRead := make(chan struct{}, 1)
+	go func() {
+		buf := make([]byte, 64)
+		if _, err := b.Read(buf); err != nil {
+			return
+		}
+		firstRead <- struct{}{}
+		io.Copy(io.Discard, b)
+	}()
 	c := newConn(a)
 	defer c.close()
 	v := versions[0]
 	c.send(v.keepAlivePacket(1)) // configuration: not recorded
-	time.Sleep(20 * time.Millisecond)
+	select {
+	case <-firstRead:
+	case <-time.After(time.Second):
+		t.Fatal("first packet was not written")
+	}
 	c.trail.start()
 	c.send(v.setHealthPacket(20, 20, 5))
 	deadline := time.Now().Add(time.Second)
 	for c.trail.describe(v) == "" && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	if got := c.trail.describe(v); got != "set_health" {
 		t.Errorf("trail %q, want set_health", got)

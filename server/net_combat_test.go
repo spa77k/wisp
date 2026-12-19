@@ -231,6 +231,39 @@ func TestHurtPackets(t *testing.T) {
 	}
 }
 
+// TestEntityPlayHurt checks PlayHurt sends hurt_animation and damage_event for both player and
+// nil sources without altering player state.
+func TestEntityPlayHurt(t *testing.T) {
+	s := newTestServer(t, Config{})
+	a := addPlayer(s, "A")
+	loc := a.Location()
+	e := s.world.SpawnEntity(EntityKind("iron_golem"), Location{X: loc.X + 2, Y: loc.Y, Z: loc.Z})
+	tick(s, 1)
+	take(t, a.conn)
+
+	check := func(source *Player, wantType, wantSource int32, wantPos bool) {
+		t.Helper()
+		e.PlayHurt(source)
+		frames := take(t, a.conn)
+		if len(frames) != 2 || frames[0].id != defaultVersion.playID("minecraft:hurt_animation") || frames[1].id != defaultVersion.playID("minecraft:damage_event") {
+			t.Fatalf("PlayHurt sent %x", ids(frames))
+		}
+		r := newReader(frames[0].body)
+		if eid := r.varint(); eid != e.eid {
+			t.Fatalf("hurt_animation entity %d, want %d", eid, e.eid)
+		}
+		r = newReader(frames[1].body)
+		if target, typ, src, _ := r.varint(), r.varint(), r.varint(), r.varint(); target != e.eid || typ != wantType || src != wantSource {
+			t.Fatalf("damage_event target=%d type=%d src=%d, want %d %d %d", target, typ, src, e.eid, wantType, wantSource)
+		}
+		if hasPos := r.bool(); hasPos != wantPos {
+			t.Fatalf("damage_event hasPos=%v, want %v", hasPos, wantPos)
+		}
+	}
+	check(a, damageTypePlayerAttack, a.eid+1, true)
+	check(nil, damageTypeGeneric, 0, false)
+}
+
 func TestDeathScreenPacket(t *testing.T) {
 	s := newTestServer(t, Config{})
 	a := addPlayer(s, "A")
@@ -306,28 +339,6 @@ func TestRespawnPacket(t *testing.T) {
 	}
 }
 
-// readVelocity reads the packed velocity vector (as Minestom's LpVector3Type does).
-func readVelocity(t *testing.T, r *reader) (x, y, z float64) {
-	t.Helper()
-	flags := r.u8()
-	if flags == 0 {
-		return 0, 0, 0
-	}
-	p2 := r.u8()
-	value := int64(uint32(r.i32()))<<16 | int64(p2)<<8 | int64(flags)
-	scale := int64(flags & 3)
-	if flags&4 != 0 {
-		scale |= int64(uint32(r.varint())) << 2
-	}
-	unpack := func(v int64) float64 {
-		if v &= 0x7fff; v > 32766 {
-			v = 32766
-		}
-		return float64(v)*2/32766 - 1
-	}
-	return unpack(value>>3) * float64(scale), unpack(value>>18) * float64(scale), unpack(value>>33) * float64(scale)
-}
-
 func TestVelocityPacket(t *testing.T) {
 	cases := [][3]float64{
 		{0, 0, 0},
@@ -346,7 +357,7 @@ func TestVelocityPacket(t *testing.T) {
 			if eid := r.varint(); eid != 9 {
 				t.Fatalf("%s: motion entity %d", v.name, eid)
 			}
-			x, y, z := readVelocity(t, r)
+			x, y, z := unpackLP(t, r)
 			if r.err != nil || r.off != len(f[0].body) {
 				t.Fatalf("%s: motion: %v, %d of %d bytes", v.name, r.err, r.off, len(f[0].body))
 			}
@@ -500,64 +511,7 @@ func TestReleaseItem(t *testing.T) {
 	}
 }
 
-func TestPlayerActionVersions(t *testing.T) {
-	// digging stays with digStatus; the other actions moved between the versions.
-	want := map[string]struct {
-		release, dropAll, drop, swap int32
-	}{
-		"26.2": {5, 3, 4, 6},
-		"26.3": {6, 4, 5, 7},
-		"26.4": {6, 4, 5, 8},
-	}
-	for _, v := range versions {
-		w := want[v.name]
-		for status, kind := range map[int32]actionKind{
-			w.release: actionRelease, w.dropAll: actionDropAll, w.drop: actionDrop, w.swap: actionSwapHands,
-		} {
-			if got, ok := actionStatus(v, status); !ok || got != kind {
-				t.Errorf("%s: status %d = %v, %v", v.name, status, got, ok)
-			}
-		}
-		if _, ok := actionStatus(v, 0); ok {
-			t.Errorf("%s: digging was taken as an action", v.name)
-		}
-	}
-	// 26.4 added the cancel use item, which also ends use
-	if kind, ok := actionStatus(versions[2], 7); !ok || kind != actionRelease {
-		t.Errorf("26.4 cancel use item = %v, %v", kind, ok)
-	}
-	if _, ok := actionStatus(versions[0], 7); ok {
-		t.Error("26.2 took the stab as an action")
-	}
-}
-
-func TestDropAndSwap(t *testing.T) {
-	ts, m := newCombatServer(t)
-	p := ts.Join("A")
-	p.Inventory().SetItem(0, NewItem("stone", 4))
-	dispatchPlay(t, ts.Server, p, "minecraft:player_action", playerActionBody(5, 0, 0, 0, 0, 1)) // 26.4 drop one
-	ts.RunPosted()
-	if !slices.Equal(m.drops, []bool{false}) {
-		t.Fatalf("drops %v", m.drops)
-	}
-	if left := p.Inventory().Held().Count; left != 3 {
-		t.Errorf("%d items left after dropping one", left)
-	}
-	dispatchPlay(t, ts.Server, p, "minecraft:player_action", playerActionBody(4, 0, 0, 0, 0, 2)) // drop all
-	ts.RunPosted()
-	if !slices.Equal(m.drops, []bool{false, true}) || !p.Inventory().Held().IsEmpty() {
-		t.Errorf("drops %v, left %v", m.drops, p.Inventory().Held())
-	}
-	p.Inventory().SetItem(0, NewItem("stone", 1))
-	p.Inventory().SetItem(SlotOffhand, NewItem("dirt", 2))
-	dispatchPlay(t, ts.Server, p, "minecraft:player_action", playerActionBody(8, 0, 0, 0, 0, 3)) // swap hands
-	ts.RunPosted()
-	if m.swaps != 1 || p.Inventory().Held().Type.Name() != "dirt" || p.Inventory().Item(SlotOffhand).Type.Name() != "stone" {
-		t.Errorf("swap %d, hand %v, off hand %v", m.swaps, p.Inventory().Held(), p.Inventory().Item(SlotOffhand))
-	}
-}
-
-// TestPlayerActionsEachVersion sends the drop, release and swap statuses of every version.
+// TestPlayerActionsEachVersion checks the drop, release and swap statuses of every version.
 func TestPlayerActionsEachVersion(t *testing.T) {
 	rows := map[string]struct{ dropAll, drop, release, swap int32 }{
 		"26.2": {3, 4, 5, 6},
@@ -578,20 +532,23 @@ func TestPlayerActionsEachVersion(t *testing.T) {
 		if len(m.released) != 1 {
 			t.Errorf("%s: released %d times", v.name, len(m.released))
 		}
-		p.Inventory().SetItem(0, NewItem("stone", 3))
+		p.Inventory().SetItem(0, NewItem("stone", 4))
 		dispatchPlay(t, ts.Server, p, "minecraft:player_action", playerActionBody(r.drop, 0, 0, 0, 0, 2))
 		ts.RunPosted()
+		if left := p.Inventory().Held().Count; left != 3 {
+			t.Errorf("%s: %d items left after dropping one", v.name, left)
+		}
 		dispatchPlay(t, ts.Server, p, "minecraft:player_action", playerActionBody(r.dropAll, 0, 0, 0, 0, 3))
 		ts.RunPosted()
-		if !slices.Equal(m.drops, []bool{false, true}) {
-			t.Errorf("%s: drops %v", v.name, m.drops)
+		if !slices.Equal(m.drops, []bool{false, true}) || !p.Inventory().Held().IsEmpty() {
+			t.Errorf("%s: drops %v, left %v", v.name, m.drops, p.Inventory().Held())
 		}
 		p.Inventory().SetItem(0, NewItem("stone", 1))
 		p.Inventory().SetItem(SlotOffhand, NewItem("dirt", 2))
 		dispatchPlay(t, ts.Server, p, "minecraft:player_action", playerActionBody(r.swap, 0, 0, 0, 0, 4))
 		ts.RunPosted()
-		if m.swaps != 1 || p.Inventory().Held().Type.Name() != "dirt" {
-			t.Errorf("%s: swap %d, hand %v", v.name, m.swaps, p.Inventory().Held())
+		if m.swaps != 1 || p.Inventory().Held().Type.Name() != "dirt" || p.Inventory().Item(SlotOffhand).Type.Name() != "stone" {
+			t.Errorf("%s: swap %d, hand %v, off hand %v", v.name, m.swaps, p.Inventory().Held(), p.Inventory().Item(SlotOffhand))
 		}
 		// digging still goes to DigHandler, not to the actions
 		dispatchPlay(t, ts.Server, p, "minecraft:player_action", playerActionBody(0, 0, 64, 0, 1, 5))
@@ -599,6 +556,13 @@ func TestPlayerActionsEachVersion(t *testing.T) {
 		if !slices.Equal(m.drops, []bool{false, true}) || m.swaps != 1 {
 			t.Errorf("%s: digging was taken as an action", v.name)
 		}
+	}
+	// 26.4 added cancel use item (7), which also ends use; 26.2 status 7 is not an action.
+	if kind, ok := actionStatus(versions[2], 7); !ok || kind != actionRelease {
+		t.Errorf("26.4 cancel use item = %v, %v", kind, ok)
+	}
+	if _, ok := actionStatus(versions[0], 7); ok {
+		t.Error("26.2 took the stab as an action")
 	}
 }
 
