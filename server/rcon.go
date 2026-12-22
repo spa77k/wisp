@@ -79,7 +79,11 @@ func (s *Server) rconSession(nc net.Conn) {
 				writeRCON(nc, -1, rconAuthReply, "")
 			}
 		case typ == rconCommand && authed:
-			s.log.Infof("Rcon issued server command: /%s", body)
+			// health checks ask for the player list every few seconds: logging each would bury
+			// everything else
+			if commandName(body) != "list" {
+				s.log.Infof("Rcon issued server command: /%s", body)
+			}
 			lines, err := s.Execute("Rcon", body)
 			out := strings.Join(lines, "\n")
 			if err != nil {

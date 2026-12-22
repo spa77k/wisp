@@ -242,6 +242,7 @@ func (s *Server) join(p *Player) {
 	}
 	s.players[p.eid] = p
 	s.byUUID[p.uuid] = p
+	s.names.Store(p.name, true)
 	p.setOnline(true)
 	s.online.Store(int32(len(s.players)))
 
@@ -289,6 +290,7 @@ func (s *Server) removePlayer(p *Player, reason Component) {
 	}
 	delete(s.players, p.eid)
 	delete(s.byUUID, p.uuid)
+	s.names.Delete(p.name)
 	s.forgetPlayer(p)
 	s.online.Store(int32(len(s.players)))
 	s.broadcastPacket(func(v *version) []byte { return v.playerRemovePacket(p.uuid) }, nil, nil)

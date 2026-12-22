@@ -15,6 +15,8 @@ import (
 func TestRCON(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t, Config{RCONPassword: "pw", MaxPlayers: 5})
+	logged := &syncBuffer{}
+	s.log = &Logger{out: logged, now: time.Now}
 	go s.loop()
 	defer func() { s.Stop(); <-s.loopDone }()
 
@@ -55,6 +57,10 @@ func TestRCON(t *testing.T) {
 	}
 	if _, _, body := req(4, rconCommand, "minecraft:whitelist off"); !strings.Contains(body, "turned off") {
 		t.Fatalf("whitelist off: %q", body)
+	}
+	// The health check's list is not logged, other commands are.
+	if log := logged.String(); strings.Contains(log, "/list") || !strings.Contains(log, "Rcon issued server command: /minecraft:whitelist off") {
+		t.Fatalf("log: %q", log)
 	}
 }
 

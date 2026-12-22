@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"time"
@@ -122,7 +123,12 @@ func (s *Server) handleLogin(c *Conn, v *version) {
 		c.kick(v.loginDisconnect(Text("Connection throttled! Please wait before reconnecting.")))
 		return
 	}
-	if int(s.online.Load()) >= s.cfg.MaxPlayers {
+	// Someone who is still online reconnects into their own place: join drops the old connection.
+	account := name
+	if prof != nil {
+		account = prof.name
+	}
+	if _, back := s.names.Load(account); !back && int(s.online.Load()) >= s.cfg.MaxPlayers {
 		c.kick(v.loginDisconnect(Translate("multiplayer.disconnect.server_full")))
 		return
 	}
@@ -150,10 +156,19 @@ func (s *Server) handleLogin(c *Conn, v *version) {
 		return
 	}
 	s.log.Infof("UUID of player %s is %s", prof.name, prof.uuid)
+	// From here to the join nothing else tells that the player gave up, or why.
+	lost := func(stage string, err error) {
+		s.log.Infof("%s lost connection while %s: %v", prof.name, stage, err)
+	}
 
 	// Login Success (no compression)
 	c.send(v.loginSuccessPacket(prof, 0))
-	if id, _, err = c.readPacket(); err != nil || id != v.loginServerID("minecraft:login_acknowledged") {
+	id, _, err = c.readPacket()
+	if err == nil && id != v.loginServerID("minecraft:login_acknowledged") {
+		err = fmt.Errorf("unexpected packet 0x%02x", id)
+	}
+	if err != nil {
+		lost("logging in", err)
 		return
 	}
 
@@ -163,6 +178,7 @@ func (s *Server) handleLogin(c *Conn, v *version) {
 	for {
 		pid, pdata, err := c.readPacket()
 		if err != nil {
+			lost("choosing data packs", err)
 			return
 		}
 		if pid == v.configServerID("minecraft:select_known_packs") {
@@ -181,6 +197,7 @@ func (s *Server) handleLogin(c *Conn, v *version) {
 	for {
 		pid, _, err := c.readPacket()
 		if err != nil {
+			lost("loading the registries", err)
 			return
 		}
 		if pid == v.configServerID("minecraft:finish_configuration") {

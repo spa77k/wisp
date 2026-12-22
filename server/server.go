@@ -80,6 +80,7 @@ type Server struct {
 	events   chan event
 	players  map[int32]*Player
 	byUUID   map[UUID]*Player
+	names    sync.Map // the names online, for the logins, which are not on the loop
 	tick     int64
 	tps      tpsMeter
 	autoSave bool

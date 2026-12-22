@@ -90,10 +90,16 @@ func (m *commandMap) visible(op bool) []string {
 	return out
 }
 
+// commandName is the lower-case name in a command line, without "/" and "minecraft:".
+func commandName(line string) string {
+	label, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimSpace(line), "/"), " ")
+	return strings.TrimPrefix(strings.ToLower(label), "minecraft:")
+}
+
 func (m *commandMap) dispatch(s *Server, sender CommandSender, line string) {
 	line = strings.TrimPrefix(strings.TrimSpace(line), "/")
-	label, input, _ := strings.Cut(line, " ")
-	label = strings.TrimPrefix(strings.ToLower(label), "minecraft:")
+	_, input, _ := strings.Cut(line, " ")
+	label := commandName(line)
 	cmd, ok := m.byName[label]
 	if !ok || (cmd.OpOnly && !sender.IsOp()) {
 		sender.SendMessage(Translate("command.unknown.command").Color("red"))
