@@ -192,7 +192,6 @@ type Inventory struct {
 	p     *Player
 	slots [InventorySize]ItemStack
 	held  int // selected hotbar slot, 0-8
-	dirty [InventorySize]bool
 
 	state  int32     // the window state number last sent to the client
 	cursor ItemStack // the item the player carries on the cursor in an open window

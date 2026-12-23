@@ -50,11 +50,8 @@ func (p *Player) sendParticle(pt Particle) {
 
 // ---- boss bars ----
 
-func (p *Player) sendBossBarAdd(b *BossBar)      { p.conn.send(p.ver.bossBarPacket(0, b)) }
-func (p *Player) sendBossBarRemove(b *BossBar)   { p.conn.send(p.ver.bossBarPacket(1, b)) }
-func (p *Player) sendBossBarProgress(b *BossBar) { p.conn.send(p.ver.bossBarPacket(2, b)) }
-func (p *Player) sendBossBarTitle(b *BossBar)    { p.conn.send(p.ver.bossBarPacket(3, b)) }
-func (p *Player) sendBossBarStyle(b *BossBar)    { p.conn.send(p.ver.bossBarPacket(4, b)) }
+func (p *Player) sendBossBarAdd(b *BossBar)    { p.conn.send(p.ver.bossBarPacket(0, b)) }
+func (p *Player) sendBossBarRemove(b *BossBar) { p.conn.send(p.ver.bossBarPacket(1, b)) }
 
 // ---- sidebar ----
 
