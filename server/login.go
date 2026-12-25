@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"time"
+	"unicode/utf16"
 )
 
 // Handshake, status, login and configuration. Play packets are read in readPlay.
@@ -87,6 +88,23 @@ func (s *Server) handleStatus(c *Conn, protocol int32) {
 	time.Sleep(50 * time.Millisecond) // let the pong go out before closing
 }
 
+// maxNameLength is the longest player name the protocol carries, in UTF-16 code units.
+const maxNameLength = 16
+
+// validName reports whether a player name fits the protocol: at most 16 UTF-16 code units (one
+// per letter or kana, two above U+FFFF), which take at most three bytes each. Names forwarded by
+// a proxy may be Bedrock gamertags, so they are not only ASCII.
+func validName(name string) bool {
+	if name == "" || len(name) > maxNameLength*3 {
+		return false
+	}
+	n := 0
+	for _, r := range name {
+		n += utf16.RuneLen(r)
+	}
+	return n <= maxNameLength
+}
+
 func (s *Server) handleLogin(c *Conn, v *version) {
 	nc := c.nc
 	id, data, err := c.readPacket()
@@ -96,7 +114,7 @@ func (s *Server) handleLogin(c *Conn, v *version) {
 	r := newReader(data)
 	name := r.str()
 	r.uuid() // the UUID the client sends is not used
-	if r.err != nil || len(name) == 0 || len(name) > 16 {
+	if r.err != nil || !validName(name) {
 		return
 	}
 	if s.stopping() {

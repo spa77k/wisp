@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"net"
+	"strings"
 	"testing"
 )
 
@@ -52,9 +53,14 @@ func TestVelocityParse(t *testing.T) {
 	if _, _, err := f.parse(velocityData(f.secret, 9, "203.0.113.5", want)); err == nil {
 		t.Error("accepted an unknown version")
 	}
-	long := &profile{name: "abcdefghijklmnopq"}
-	if _, _, err := f.parse(velocityData(f.secret, 1, "203.0.113.5", long)); err == nil {
-		t.Error("accepted a 17-character name")
+	kana := &profile{name: "." + strings.Repeat("あ", 15)} // 16 characters, 46 bytes
+	if p, _, err := f.parse(velocityData(f.secret, 1, "203.0.113.5", kana)); err != nil || p.name != kana.name {
+		t.Errorf("a 16-character Japanese name: %+v %v", p, err)
+	}
+	for _, name := range []string{"", "abcdefghijklmnopq", strings.Repeat("あ", 17)} {
+		if _, _, err := f.parse(velocityData(f.secret, 1, "203.0.113.5", &profile{name: name})); err == nil {
+			t.Errorf("accepted the name %q", name)
+		}
 	}
 }
 

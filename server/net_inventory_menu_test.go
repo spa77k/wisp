@@ -766,3 +766,37 @@ func TestOpenMenuOffline(t *testing.T) {
 		t.Fatal("a menu was opened for a player who left")
 	}
 }
+
+type dropRefuser struct{}
+
+func (dropRefuser) Name() string { return "drop-refuser" }
+
+func (dropRefuser) OnDrop(*Player, ItemStack, bool) bool { return false }
+
+// The client takes a dropped item out of the hand by itself, so a refused drop sends it back.
+func TestRefusedDropSendsTheItemBack(t *testing.T) {
+	s := newTestServer(t, Config{})
+	s.modules = append(s.modules, dropRefuser{})
+	v := defaultVersion
+	p := testPlayer(s, v, "Dropper")
+	p.inv.SetItem(0, NewItem("stone", 5))
+	take(t, p.conn)
+
+	if s.fireDrop(p, true) {
+		t.Fatal("the drop was allowed")
+	}
+	for _, f := range take(t, p.conn) {
+		if f.id != v.playID("minecraft:container_set_slot") {
+			continue
+		}
+		r := newReader(f.body)
+		r.varint() // window
+		r.varint() // state
+		slot := r.i16()
+		if count, name, _ := decodeItem(t, v, r); slot != 36 || count != 5 || name != "stone" {
+			t.Errorf("slot %d got %d %s", slot, count, name)
+		}
+		return
+	}
+	t.Error("the item was not sent back")
+}

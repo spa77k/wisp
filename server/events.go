@@ -272,6 +272,7 @@ func (s *Server) fireDrop(p *Player, all bool) bool {
 		}
 	}
 	if !any || !allowed {
+		p.sendInventorySlot(p.inv.held) // the client already took the item out of the hand
 		return false
 	}
 	drop := item

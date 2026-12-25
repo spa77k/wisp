@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"io"
 	"net"
 	"strings"
 	"sync"
@@ -86,5 +87,57 @@ func TestLostLoginIsLogged(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Alice lost connection while logging in") {
 		t.Fatalf("log: %q", out.String())
+	}
+}
+
+func TestValidName(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		ok   bool
+	}{
+		{"", false},
+		{"Alice", true},
+		{strings.Repeat("a", 16), true},
+		{strings.Repeat("a", 17), false},
+		{strings.Repeat("あ", 16), true}, // 48 bytes
+		{strings.Repeat("あ", 17), false},
+		{strings.Repeat("é", 17), false}, // 34 bytes, under the byte limit
+		{strings.Repeat("😀", 8), true},   // two UTF-16 code units each
+		{strings.Repeat("😀", 9), false},
+		{strings.Repeat("a", 1000), false},
+	} {
+		if got := validName(tc.name); got != tc.ok {
+			t.Errorf("validName(%q) = %v", tc.name, got)
+		}
+	}
+}
+
+// A login start with a Japanese name of 16 characters goes through; one of 17 is cut off.
+func TestLoginNameLength(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t, Config{MaxPlayers: 1})
+	v := defaultVersion
+	if _, id := startLogin(t, s, strings.Repeat("あ", 16)); id != v.loginID("minecraft:login_finished") {
+		t.Errorf("a 16-character name got packet %#x", id)
+	}
+
+	serverConn, nc := net.Pipe()
+	defer nc.Close()
+	go s.handleConn(serverConn)
+	nc.SetDeadline(time.Now().Add(5 * time.Second))
+	name := strings.Repeat("あ", 17)
+	writeClientPacket(t, nc, 0x00, body(func(w *writer) {
+		w.varint(v.protocol)
+		w.str("localhost")
+		w.u16(25565)
+		w.varint(2)
+	}))
+	writeClientPacket(t, nc, v.loginServerID("minecraft:hello"), body(func(w *writer) {
+		w.str(name)
+		w.uuid(OfflineUUID(name))
+	}))
+	if n, err := nc.Read(make([]byte, 1)); err != io.EOF {
+		t.Errorf("a 17-character name got %d bytes, %v; want the connection closed", n, err)
 	}
 }

@@ -77,7 +77,7 @@ func (f *forwarder) parse(data []byte) (*profile, string, error) {
 	if r.err != nil {
 		return nil, "", errors.New("malformed forwarding data")
 	}
-	if len(p.name) == 0 || len(p.name) > 16 {
+	if !validName(p.name) {
 		return nil, "", errors.New("invalid name in forwarding data")
 	}
 	return p, addr, nil
